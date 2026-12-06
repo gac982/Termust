@@ -976,7 +976,10 @@ pub fn encode_key(key: gdk::Key, mods: gdk::ModifierType, modes: Modes) -> Optio
     let seq = match key {
         gdk::Key::Return => Some(b"\r".to_vec()),
         gdk::Key::BackSpace => Some(vec![0x7f]),
-        gdk::Key::Tab => Some(b"\t".to_vec()),
+        gdk::Key::Tab | gdk::Key::KP_Tab => Some(b"\t".to_vec()),
+        // Shift+Tab llega como ISO_Left_Tab; xterm manda backtab (CSI Z).
+        gdk::Key::ISO_Left_Tab => Some(b"\x1b[Z".to_vec()),
+        gdk::Key::KP_Enter => Some(b"\r".to_vec()),
         gdk::Key::Escape => Some(vec![0x1b]),
         gdk::Key::Up => Some(arrow(b'A', modes.app_cursor)),
         gdk::Key::Down => Some(arrow(b'B', modes.app_cursor)),
@@ -1165,6 +1168,22 @@ mod tests {
         assert_eq!(
             encode_key(gdk::Key::a, none, Modes::default()),
             Some(b"a".to_vec())
+        );
+        assert_eq!(
+            encode_key(gdk::Key::KP_Enter, none, Modes::default()),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            encode_key(
+                gdk::Key::ISO_Left_Tab,
+                gdk::ModifierType::SHIFT_MASK,
+                Modes::default()
+            ),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            encode_key(gdk::Key::KP_Tab, none, Modes::default()),
+            Some(b"\t".to_vec())
         );
         assert_eq!(
             encode_key(

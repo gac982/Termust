@@ -3771,8 +3771,8 @@ fn install_css() {
 
 pub(crate) fn map_key(key: gdk::Key) -> Option<CoreKey> {
     let mapped = match key {
-        gdk::Key::Return => CoreKey::Enter,
-        gdk::Key::Tab => CoreKey::Tab,
+        gdk::Key::Return | gdk::Key::KP_Enter => CoreKey::Enter,
+        gdk::Key::Tab | gdk::Key::KP_Tab | gdk::Key::ISO_Left_Tab => CoreKey::Tab,
         gdk::Key::Escape => CoreKey::Escape,
         gdk::Key::Up => CoreKey::Up,
         gdk::Key::Down => CoreKey::Down,
