@@ -1515,6 +1515,62 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    if std::env::var_os("TERMUST_PASTE_IMAGE_TEST").is_some() {
+        // PNG 1x1 rojo: simula una captura de GNOME en el portapapeles.
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let manager = manager.clone();
+        let app = app.clone();
+        glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+            if std::env::var_os("TERMUST_PASTE_IMAGE_SELF").is_some() {
+                let texture = gdk::Texture::from_bytes(&glib::Bytes::from_static(PNG)).unwrap();
+                if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_texture(&texture);
+                }
+            }
+            if let Some(view) = manager.borrow().active_view() {
+                view.paste();
+            }
+            let app = app.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1800), move || {
+                let base = std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                let found = std::fs::read_dir(&base)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .find(|path| {
+                        path.file_name()
+                            .and_then(|name| name.to_str())
+                            .map(|name| {
+                                name.starts_with("termust-paste-") && name.ends_with(".png")
+                            })
+                            .unwrap_or(false)
+                    });
+                let ok = found.is_some();
+                eprintln!(
+                    "termust-paste-image: archivo={:?} {}",
+                    found,
+                    if ok { "ok" } else { "FAIL" }
+                );
+                if let Some(path) = found {
+                    let _ = std::fs::remove_file(path);
+                }
+                if !ok {
+                    std::process::exit(1);
+                }
+                app.quit();
+            });
+        });
+    }
+
     if std::env::var_os("TERMUST_NEWLINE_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();

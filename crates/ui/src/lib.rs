@@ -929,19 +929,103 @@ fn paste_from(
     session: Rc<RefCell<Box<dyn PtySession>>>,
     bracketed: bool,
 ) {
+    // GNOME deja las capturas como imagen en el portapapeles, sin texto. En
+    // ese caso se guarda un PNG temporal y se pega la ruta, que es lo que
+    // entienden las TUIs y el shell.
+    let clipboard_image = clipboard.clone();
     clipboard.read_text_async(None::<&gio::Cancellable>, move |res| {
         if let Ok(Some(text)) = res {
-            let mut bytes = Vec::with_capacity(text.len() + 12);
-            if bracketed {
-                bytes.extend_from_slice(b"\x1b[200~");
+            if !text.is_empty() {
+                send_paste(&session, &text, bracketed);
+                return;
             }
-            bytes.extend_from_slice(text.as_bytes());
-            if bracketed {
-                bytes.extend_from_slice(b"\x1b[201~");
+        }
+        let session_png = session.clone();
+        let clipboard_texture = clipboard_image.clone();
+        clipboard_image.read_async(
+            &["image/png"],
+            glib::Priority::DEFAULT,
+            None::<&gio::Cancellable>,
+            move |res| {
+                let Ok((stream, _mime)) = res else {
+                    paste_texture(&clipboard_texture, &session, bracketed);
+                    return;
+                };
+                read_png_stream(stream, Vec::new(), session_png, bracketed);
+            },
+        );
+    });
+}
+
+/// Lee el PNG por partes (el stream puede no venir completo en una lectura).
+fn read_png_stream(
+    stream: gio::InputStream,
+    mut data: Vec<u8>,
+    session: Rc<RefCell<Box<dyn PtySession>>>,
+    bracketed: bool,
+) {
+    let session_next = session.clone();
+    let stream_next = stream.clone();
+    stream.read_bytes_async(
+        1024 * 1024,
+        glib::Priority::DEFAULT,
+        None::<&gio::Cancellable>,
+        move |res| match res {
+            Ok(bytes) if !bytes.is_empty() => {
+                data.extend_from_slice(&bytes);
+                read_png_stream(stream_next, data, session_next, bracketed);
             }
-            let _ = session.borrow_mut().write(&bytes);
+            Ok(_) => {
+                let path = paste_image_path();
+                if std::fs::write(&path, &data).is_ok() {
+                    send_paste(&session, &path.to_string_lossy(), bracketed);
+                }
+            }
+            Err(_) => {}
+        },
+    );
+}
+
+/// Último recurso: decodificar la imagen con GDK.
+fn paste_texture(
+    clipboard: &gdk::Clipboard,
+    session: &Rc<RefCell<Box<dyn PtySession>>>,
+    bracketed: bool,
+) {
+    let session = session.clone();
+    clipboard.read_texture_async(None::<&gio::Cancellable>, move |res| {
+        let Ok(Some(texture)) = res else {
+            return;
+        };
+        let path = paste_image_path();
+        if texture.save_to_png(&path).is_ok() {
+            send_paste(&session, &path.to_string_lossy(), bracketed);
         }
     });
+}
+
+fn send_paste(session: &Rc<RefCell<Box<dyn PtySession>>>, text: &str, bracketed: bool) {
+    let mut bytes = Vec::with_capacity(text.len() + 12);
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[200~");
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    let _ = session.borrow_mut().write(&bytes);
+}
+
+/// Archivo temporal para una imagen pegada (se limpia al cerrar la sesión).
+fn paste_image_path() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    base.join(format!("termust-paste-{}-{stamp}.png", std::process::id()))
 }
 
 /// Traduce una tecla de GDK a bytes del terminal.
