@@ -4,6 +4,8 @@
 //! El índice no guarda salida ni rangos de scrollback; sobrevive a la evicción
 //! del scrollback porque el texto vive acá.
 
+use crate::tabs::PaneId;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 pub const MAX_ENTRIES: usize = 10_000;
@@ -25,6 +27,8 @@ pub struct HistoryEntry {
     pub source: HistorySource,
     pub last_used: u64,
     pub sequence: u64,
+    /// Paneles que ejecutaron el comando (vacío para el historial importado).
+    pub panes: BTreeSet<PaneId>,
 }
 
 impl HistoryEntry {
@@ -43,7 +47,14 @@ impl HistoryEntry {
             source,
             last_used: 0,
             sequence: 0,
+            panes: BTreeSet::new(),
         }
+    }
+
+    /// Asocia el comando al panel que lo ejecutó.
+    pub fn with_pane(mut self, pane: PaneId) -> Self {
+        self.panes.insert(pane);
+        self
     }
 }
 
@@ -98,6 +109,7 @@ impl HistoryIndex {
                 if entry.source == HistorySource::Session {
                     existing.source = HistorySource::Session;
                 }
+                existing.panes.extend(entry.panes.iter().copied());
                 existing.last_used = clock;
                 existing.sequence = clock;
             }
@@ -123,12 +135,28 @@ impl HistoryIndex {
     /// Búsqueda incremental. Prefiere coincidencia exacta, prefijo, límite de
     /// palabra y, dentro de eso, lo más reciente.
     pub fn search(&self, query: &str, limit: usize) -> Vec<HistoryEntry> {
+        self.search_filtered(query, limit, None)
+    }
+
+    /// Igual que `search`, pero limita a los comandos de `panes` (la pestaña
+    /// activa). El historial importado no tiene paneles y se ve siempre.
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        panes: Option<&BTreeSet<PaneId>>,
+    ) -> Vec<HistoryEntry> {
         if limit == 0 {
             return Vec::new();
         }
         let query = query.trim().to_lowercase();
         let mut matches: Vec<(u8, u8, u64, &HistoryEntry)> = Vec::new();
         for entry in &self.entries {
+            if let Some(panes) = panes {
+                if !entry.panes.is_empty() && entry.panes.is_disjoint(panes) {
+                    continue;
+                }
+            }
             let text = entry.text.to_lowercase();
             let Some(score) = score(&text, &query) else {
                 continue;
@@ -504,5 +532,41 @@ mod tests {
         assert_eq!(index.len(), MAX_ENTRIES);
         assert!(index.search("mine", 5).iter().any(|e| e.text == "mine"));
         assert!(index.search("old-0", 5).is_empty());
+    }
+
+    #[test]
+    fn search_filters_by_pane() {
+        let mut index = HistoryIndex::new();
+        index.insert(HistoryEntry::new("ls", "/a", 0, None, HistorySource::Session).with_pane(1));
+        index.insert(
+            HistoryEntry::new("cargo test", "/a", 0, None, HistorySource::Session).with_pane(2),
+        );
+        index.insert(HistoryEntry::new(
+            "git status",
+            "/a",
+            0,
+            None,
+            HistorySource::Imported,
+        ));
+        let pane1: BTreeSet<PaneId> = [1].into_iter().collect();
+        let texts: Vec<String> = index
+            .search_filtered("", 10, Some(&pane1))
+            .into_iter()
+            .map(|entry| entry.text)
+            .collect();
+        assert!(texts.contains(&"ls".to_string()));
+        assert!(texts.contains(&"git status".to_string()));
+        assert!(!texts.contains(&"cargo test".to_string()));
+        assert_eq!(index.search("", 10).len(), 3);
+    }
+
+    #[test]
+    fn same_command_in_two_panes_is_one_entry() {
+        let mut index = HistoryIndex::new();
+        index.insert(HistoryEntry::new("btop", "/a", 0, None, HistorySource::Session).with_pane(1));
+        index.insert(HistoryEntry::new("btop", "/a", 1, None, HistorySource::Session).with_pane(2));
+        let entries = index.search("", 10);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].panes.len(), 2);
     }
 }

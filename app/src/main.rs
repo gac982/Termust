@@ -565,11 +565,17 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         let settings = gsettings_with_key("files-panel");
         let panel = file_panel.clone();
         let viewer = viewer.clone();
+        let manager = manager.clone();
         let suppress = suppress_files_persist.clone();
         files_button.connect_toggled(move |button| {
             let active = button.is_active();
             split.set_show_sidebar(active);
             if active {
+                // Abrir siempre en el directorio de la pestaña activa, aunque
+                // el seguimiento continuo esté apagado.
+                if let Some(cwd) = manager.borrow().active_cwd() {
+                    panel.open_at(&cwd);
+                }
                 panel.activate();
                 if split.is_collapsed() && viewer.is_open() {
                     viewer.close();
@@ -639,13 +645,15 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         }
         let mut index = history_index.borrow_mut();
         for record in loaded {
-            index.insert(HistoryEntry::new(
+            let mut entry = HistoryEntry::new(
                 record.text,
                 record.cwd,
                 record.timestamp,
                 record.exit_code,
                 HistorySource::Session,
-            ));
+            );
+            entry.panes.extend(record.panes);
+            index.insert(entry);
         }
     }
     let history =
@@ -1115,20 +1123,24 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
             if !records.is_empty() {
                 let mut index = history_index.borrow_mut();
                 let mut persisted = Vec::with_capacity(records.len());
-                for record in records {
+                for (pane, record) in records {
                     persisted.push(termust_store::HistoryRecord {
                         text: record.text.clone(),
                         cwd: record.cwd.clone(),
                         timestamp: record.timestamp,
                         exit_code: record.exit_code,
+                        panes: vec![pane],
                     });
-                    index.insert(HistoryEntry::new(
-                        record.text,
-                        record.cwd,
-                        record.timestamp,
-                        record.exit_code,
-                        HistorySource::Session,
-                    ));
+                    index.insert(
+                        HistoryEntry::new(
+                            record.text,
+                            record.cwd,
+                            record.timestamp,
+                            record.exit_code,
+                            HistorySource::Session,
+                        )
+                        .with_pane(pane),
+                    );
                 }
                 drop(index);
                 if let Some(path) = history_store.as_deref() {
@@ -1375,7 +1387,8 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
             let captured = inserted.clone();
             let insert: Rc<dyn Fn(String)> =
                 Rc::new(move |text| *captured.borrow_mut() = Some(text));
-            history.open(&anchor, insert);
+            let panes = manager.borrow().active_tab_panes().into_iter().collect();
+            history.open_for(&anchor, insert, panes);
             let history2 = history.clone();
             let app2 = app.clone();
             let inserted2 = inserted.clone();
@@ -1461,7 +1474,8 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                 std::process::exit(1);
             };
             let insert: history::InsertFn = Rc::new(|_| {});
-            history.open(&anchor, insert);
+            let panes = manager.borrow().active_tab_panes().into_iter().collect();
+            history.open_for(&anchor, insert, panes);
             manager.borrow().send_active(b"sleep 5\n");
             let history2 = history.clone();
             let history_index2 = history_index.clone();
@@ -2581,7 +2595,8 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                         "git log --oneline -5",
                         "btop",
                     ]);
-                    history3.open(&anchor, Rc::new(|_| {}));
+                    let panes = manager3.borrow().active_tab_panes().into_iter().collect();
+                    history3.open_for(&anchor, Rc::new(|_| {}), panes);
                     let history4 = history3.clone();
                     let window4 = window2.clone();
                     let keymap4 = keymap.clone();
@@ -3865,6 +3880,10 @@ fn open_history(
     let Some(anchor) = anchor else {
         return;
     };
+    let panes = manager
+        .try_borrow()
+        .map(|manager| manager.active_tab_panes().into_iter().collect())
+        .unwrap_or_default();
     let manager_insert = manager.clone();
     let toast = toast.clone();
     let insert: Rc<dyn Fn(String)> = Rc::new(move |text| {
@@ -3887,7 +3906,7 @@ fn open_history(
             }
         }
     });
-    history.open(&anchor, insert);
+    history.open_for(&anchor, insert, panes);
 }
 
 fn rss_kb() -> u64 {

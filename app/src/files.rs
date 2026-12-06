@@ -785,6 +785,15 @@ impl FilePanel {
         self.manual_browse.set(false);
     }
 
+    /// Al abrir el panel, arrancar en el directorio de la pestaña activa.
+    /// No cambia el toggle de seguimiento: solo posiciona una vez.
+    pub fn open_at(self: &Rc<Self>, cwd: &Path) {
+        self.manual_browse.set(false);
+        if cwd.is_dir() {
+            self.set_root(cwd);
+        }
+    }
+
     /// El cwd del panel activo cambió: se retoma el seguimiento aunque el
     /// usuario estuviera navegando a mano.
     pub fn force_follow(self: &Rc<Self>, cwd: &Path) {

@@ -3,6 +3,7 @@ use gtk::glib;
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use termust_core::history::{
     parse_bash_history, parse_zsh_history, HistoryEntry, HistoryIndex, HistorySource,
 };
+use termust_core::tabs::PaneId;
 
 /// Lee los historiales de los shells en modo solo-lectura.
 pub fn import_histories(home: &Path) -> Vec<HistoryEntry> {
@@ -32,6 +34,7 @@ pub struct HistoryController {
     entry: gtk::SearchEntry,
     list: gtk::ListBox,
     commands: RefCell<Vec<String>>,
+    panes: RefCell<BTreeSet<PaneId>>,
     insert: RefCell<Option<InsertFn>>,
     anchor: RefCell<Option<gtk::Widget>>,
     open: Cell<bool>,
@@ -174,6 +177,7 @@ impl HistoryController {
                 entry,
                 list,
                 commands: RefCell::new(Vec::new()),
+                panes: RefCell::new(BTreeSet::new()),
                 insert: RefCell::new(None),
                 anchor: RefCell::new(None),
                 open: Cell::new(false),
@@ -214,10 +218,17 @@ impl HistoryController {
         }
     }
 
-    pub fn open(&self, anchor: &impl IsA<gtk::Widget>, insert: InsertFn) {
+    /// Abre el historial limitado a los paneles de la pestaña activa.
+    pub fn open_for(
+        &self,
+        anchor: &impl IsA<gtk::Widget>,
+        insert: InsertFn,
+        panes: BTreeSet<PaneId>,
+    ) {
         if self.open.get() {
             return;
         }
+        *self.panes.borrow_mut() = panes;
         let Some(window) = anchor.root().and_downcast::<gtk::Window>() else {
             return;
         };
@@ -309,7 +320,11 @@ impl HistoryController {
     }
 
     fn refresh(&self) {
-        let results = self.index.borrow().search(&self.entry.text(), 50);
+        let panes = self.panes.borrow().clone();
+        let results = self
+            .index
+            .borrow()
+            .search_filtered(&self.entry.text(), 50, Some(&panes));
         while let Some(row) = self.list.first_child() {
             self.list.remove(&row);
         }

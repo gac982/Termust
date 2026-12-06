@@ -173,6 +173,9 @@ pub struct HistoryRecord {
     pub timestamp: u64,
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// Paneles que ejecutaron el comando; vacío en registros viejos.
+    #[serde(default)]
+    pub panes: Vec<u64>,
 }
 
 /// Lee el historial persistido; ignora líneas corruptas (una escritura a
@@ -689,6 +692,7 @@ mod tests {
             cwd: PathBuf::from("/tmp/proyecto"),
             timestamp: 1_700_000_000,
             exit_code: Some(0),
+            panes: vec![7],
         }
     }
 
@@ -712,6 +716,7 @@ mod tests {
         assert_eq!(loaded[1].text, "btop");
         assert_eq!(loaded[1].cwd, PathBuf::from("/tmp/proyecto"));
         assert_eq!(loaded[1].exit_code, Some(0));
+        assert_eq!(loaded[1].panes, vec![7]);
         // compactacion
         rewrite_history(&path, &loaded[1..]).unwrap();
         let loaded = load_history(&path);
