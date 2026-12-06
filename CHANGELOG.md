@@ -4,6 +4,22 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el versionado es [SemVer](https://semver.org/lang/es/).
 
+## [1.6.1] - 2026-12-06
+
+Correcciones de entrada, panel de archivos, historial por pestaña y pegado de
+capturas.
+
+### Fixed
+
+- `Shift+Tab` se envía como backtab (`CSI Z`) y ya no mueve el foco a la barra
+  superior; el Enter del teclado numérico funciona como Enter.
+- El panel de archivos abre en el directorio de la pestaña activa aunque el
+  seguimiento continuo esté apagado.
+- El historial de comandos se filtra por pestaña y sobrevive a reinicios: cada
+  comando queda asociado a los paneles que lo ejecutaron.
+- Pegar una captura en OpenCode o Pi Agent reenvía `Ctrl+V` para que la TUI
+  adjunte la imagen; el shell ya no recibe rutas de imágenes.
+
 ## [1.6.0] - 2026-11-27
 
 Menú contextual con el mouse y Shift+Enter dentro de apps de pantalla completa.
