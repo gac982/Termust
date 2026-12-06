@@ -977,14 +977,26 @@ impl TabManager {
         entry.panes.get(&active)
     }
 
-    pub fn take_history_records(&self) -> Vec<termust_core::terminal::CommandRecord> {
+    pub fn take_history_records(&self) -> Vec<(PaneId, termust_core::terminal::CommandRecord)> {
         let mut out = Vec::new();
         for entry in &self.entries {
-            for view in entry.panes.values() {
-                out.extend(view.take_history());
+            for (pane, view) in &entry.panes {
+                out.extend(
+                    view.take_history()
+                        .into_iter()
+                        .map(|record| (*pane, record)),
+                );
             }
         }
         out
+    }
+
+    /// Paneles de la pestaña activa (clave del historial por pestaña).
+    pub fn active_tab_panes(&self) -> Vec<PaneId> {
+        let Some(index) = self.active_entry_index() else {
+            return Vec::new();
+        };
+        self.entries[index].panes.keys().copied().collect()
     }
 
     pub fn active_cwd(&self) -> Option<PathBuf> {
