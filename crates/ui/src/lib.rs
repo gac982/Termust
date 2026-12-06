@@ -360,6 +360,7 @@ impl TerminalView {
                                 area_input.primary_clipboard(),
                                 session.clone(),
                                 modes.get().bracketed_paste,
+                                false,
                             );
                         }
                         _ => {}
@@ -792,10 +793,20 @@ impl TerminalView {
         true
     }
 
-    /// Pega el portapapeles como entrada del terminal.
+    /// Pega el portapapeles como entrada del terminal. Las imágenes solo se
+    /// pegan (como ruta) dentro de OpenCode y Pi Agent.
     pub fn paste(&self) {
         let bracketed = self.bracketed_paste();
-        paste_from(self.area.clipboard(), self.session.clone(), bracketed);
+        let allow_image = self
+            .running_command()
+            .map(|command| is_ai_cli(&command))
+            .unwrap_or(false);
+        paste_from(
+            self.area.clipboard(),
+            self.session.clone(),
+            bracketed,
+            allow_image,
+        );
     }
 
     /// Inserta un salto de línea sin ejecutar (Shift+Enter). Devuelve `false`
@@ -928,10 +939,8 @@ fn paste_from(
     clipboard: gdk::Clipboard,
     session: Rc<RefCell<Box<dyn PtySession>>>,
     bracketed: bool,
+    allow_image: bool,
 ) {
-    // GNOME deja las capturas como imagen en el portapapeles, sin texto. En
-    // ese caso se guarda un PNG temporal y se pega la ruta, que es lo que
-    // entienden las TUIs y el shell.
     let clipboard_image = clipboard.clone();
     clipboard.read_text_async(None::<&gio::Cancellable>, move |res| {
         if let Ok(Some(text)) = res {
@@ -940,66 +949,19 @@ fn paste_from(
                 return;
             }
         }
-        let session_png = session.clone();
-        let clipboard_texture = clipboard_image.clone();
-        clipboard_image.read_async(
-            &["image/png"],
-            glib::Priority::DEFAULT,
-            None::<&gio::Cancellable>,
-            move |res| {
-                let Ok((stream, _mime)) = res else {
-                    paste_texture(&clipboard_texture, &session, bracketed);
-                    return;
-                };
-                read_png_stream(stream, Vec::new(), session_png, bracketed);
-            },
-        );
-    });
-}
-
-/// Lee el PNG por partes (el stream puede no venir completo en una lectura).
-fn read_png_stream(
-    stream: gio::InputStream,
-    mut data: Vec<u8>,
-    session: Rc<RefCell<Box<dyn PtySession>>>,
-    bracketed: bool,
-) {
-    let session_next = session.clone();
-    let stream_next = stream.clone();
-    stream.read_bytes_async(
-        1024 * 1024,
-        glib::Priority::DEFAULT,
-        None::<&gio::Cancellable>,
-        move |res| match res {
-            Ok(bytes) if !bytes.is_empty() => {
-                data.extend_from_slice(&bytes);
-                read_png_stream(stream_next, data, session_next, bracketed);
-            }
-            Ok(_) => {
-                let path = paste_image_path();
-                if std::fs::write(&path, &data).is_ok() {
-                    send_paste(&session, &path.to_string_lossy(), bracketed);
-                }
-            }
-            Err(_) => {}
-        },
-    );
-}
-
-/// Último recurso: decodificar la imagen con GDK.
-fn paste_texture(
-    clipboard: &gdk::Clipboard,
-    session: &Rc<RefCell<Box<dyn PtySession>>>,
-    bracketed: bool,
-) {
-    let session = session.clone();
-    clipboard.read_texture_async(None::<&gio::Cancellable>, move |res| {
-        let Ok(Some(texture)) = res else {
+        if !allow_image {
             return;
-        };
-        let path = paste_image_path();
-        if texture.save_to_png(&path).is_ok() {
-            send_paste(&session, &path.to_string_lossy(), bracketed);
+        }
+        // OpenCode y Pi Agent leen el portapapeles nativo con su propio atajo
+        // (Ctrl+V) y adjuntan la imagen. Se les reenvía la tecla en vez de
+        // pegar una ruta.
+        let has_image = clipboard_image
+            .formats()
+            .mime_types()
+            .iter()
+            .any(|mime| mime.starts_with("image/"));
+        if has_image {
+            let _ = session.borrow_mut().write(&[0x16]);
         }
     });
 }
@@ -1016,16 +978,11 @@ fn send_paste(session: &Rc<RefCell<Box<dyn PtySession>>>, text: &str, bracketed:
     let _ = session.borrow_mut().write(&bytes);
 }
 
-/// Archivo temporal para una imagen pegada (se limpia al cerrar la sesión).
-fn paste_image_path() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    base.join(format!("termust-paste-{}-{stamp}.png", std::process::id()))
+/// ¿La TUI en ejecución es OpenCode o Pi Agent?
+fn is_ai_cli(command: &str) -> bool {
+    let first = command.split_whitespace().next().unwrap_or("");
+    let name = first.rsplit('/').next().unwrap_or(first);
+    name.eq_ignore_ascii_case("opencode") || name.eq_ignore_ascii_case("pi")
 }
 
 /// Traduce una tecla de GDK a bytes del terminal.
@@ -1124,6 +1081,7 @@ fn terminal_context_menu(
         .clone()
         .unwrap_or_else(|| ("Copy".to_string(), "Paste".to_string()));
     let engine_copy = engine.clone();
+    let engine_paste = engine.clone();
     let selection_copy = selection.clone();
     let area_copy = area.clone();
     let session_paste = session.clone();
@@ -1143,10 +1101,16 @@ fn terminal_context_menu(
             }
         },
         move || {
+            let allow_image = engine_paste
+                .borrow()
+                .running_command()
+                .map(is_ai_cli)
+                .unwrap_or(false);
             paste_from(
                 area_paste.clipboard(),
                 session_paste.clone(),
                 modes_paste.get().bracketed_paste,
+                allow_image,
             );
         },
     )
@@ -1369,6 +1333,17 @@ mod wheel_tests {
             wheel_target(mouse_modes(), PromptState::AtPrompt, false),
             WheelTarget::Scrollback
         );
+    }
+
+    #[test]
+    fn detects_ai_cli() {
+        assert!(is_ai_cli("opencode"));
+        assert!(is_ai_cli("/usr/bin/opencode --continue"));
+        assert!(is_ai_cli("pi"));
+        assert!(is_ai_cli("./pi agent"));
+        assert!(!is_ai_cli("bash"));
+        assert!(!is_ai_cli("ping"));
+        assert!(!is_ai_cli(""));
     }
 
     #[test]
