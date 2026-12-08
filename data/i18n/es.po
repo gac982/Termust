@@ -13,9 +13,6 @@ msgstr ""
 msgid "2×2 grid"
 msgstr "Cuadrícula 2×2"
 
-msgid "A process is running. Closing will terminate it."
-msgstr "Hay un proceso en ejecución. Si cierras, se terminará."
-
 msgid "About Termust"
 msgstr "Acerca de Termust"
 
@@ -64,9 +61,6 @@ msgstr "Calculando diff…"
 msgid "Contrast"
 msgstr "Contraste"
 
-msgid "Could not compute the diff"
-msgstr "No se pudo calcular el diff"
-
 msgid "Could not read the saved session; a new one was started."
 msgstr "No se pudo leer la sesión guardada; se inició una nueva."
 
@@ -76,14 +70,8 @@ msgstr "No se pudo iniciar el terminal"
 msgid "Dark theme"
 msgstr "Tema oscuro"
 
-msgid "Diff"
-msgstr "Diff"
-
 msgid "Disabled by high contrast"
 msgstr "Desactivado por alto contraste"
-
-msgid "Documentation"
-msgstr "Documentación"
 
 msgid "File"
 msgstr "Archivo"
@@ -142,9 +130,6 @@ msgstr "Atajos de teclado"
 msgid "Layouts"
 msgstr "Diseños"
 
-msgid "License"
-msgstr "Licencia"
-
 msgid "Light theme"
 msgstr "Tema claro"
 
@@ -162,9 +147,6 @@ msgstr "Pestaña siguiente"
 
 msgid "No active tab"
 msgstr "No hay pestaña activa"
-
-msgid "No active tab."
-msgstr "No hay pestaña activa."
 
 msgid "No differences"
 msgstr "Sin diferencias"
@@ -238,9 +220,6 @@ msgstr "Sesión"
 msgid "Session restored. Processes are not restored."
 msgstr "Sesión restaurada. Los procesos no se restauran."
 
-msgid "Shortcuts"
-msgstr "Atajos"
-
 msgid "Size"
 msgstr "Tamaño"
 
@@ -268,9 +247,6 @@ msgstr "Tema de la pestaña"
 msgid "Tabs"
 msgstr "Pestañas"
 
-msgid "Tabs, panes and directories from the last session"
-msgstr "Pestañas, paneles y directorios de la última sesión"
-
 msgid "Terminal"
 msgstr "Terminal"
 
@@ -282,9 +258,6 @@ msgstr "Solo el fondo del terminal; sin desenfoque"
 
 msgid "Terminal only"
 msgstr "Solo el terminal"
-
-msgid "Terminal preferences"
-msgstr "Preferencias del terminal"
 
 msgid "Text"
 msgstr "Texto"
@@ -301,9 +274,6 @@ msgstr "La sesión guardada es de una versión más nueva; se ignoró."
 msgid "The saved session is invalid; a new one was started."
 msgstr "La sesión guardada no es válida; se inició una nueva."
 
-msgid "The viewer will be available soon."
-msgstr "El visor estará disponible próximamente."
-
 msgid "Theme"
 msgstr "Tema"
 
@@ -318,9 +288,6 @@ msgstr "Tres columnas"
 
 msgid "Transparency"
 msgstr "Transparencia"
-
-msgid "Truncated diff"
-msgstr "Diff truncado"
 
 msgid "Two columns"
 msgstr "Dos columnas"
@@ -339,9 +306,6 @@ msgstr "Se usa cuando el sistema está en modo oscuro"
 
 msgid "Used when the system is in light mode"
 msgstr "Se usa cuando el sistema está en modo claro"
-
-msgid "Version"
-msgstr "Versión"
 
 msgid "Vertical tabs"
 msgstr "Pestañas verticales"
@@ -725,12 +689,6 @@ msgstr "cwd vacío"
 msgid "could not find ld-linux in the runtime"
 msgstr "no se encontró ld-linux en el runtime"
 
-msgid "invalid TOML"
-msgstr "TOML inválido"
-
-msgid "invalid color"
-msgstr "color inválido"
-
 msgid "Active"
 msgstr "Activo"
 
@@ -895,3 +853,9 @@ msgstr "bajo el umbral"
 
 msgid "Could not run the host PTY helper; Ctrl+C/Ctrl+Z will not work in the host shell"
 msgstr "No se pudo ejecutar el helper del PTY del host; Ctrl+C/Ctrl+Z no funcionarán en el shell del host"
+
+msgid "Activate tab"
+msgstr "Activar pestaña"
+
+msgid "New line"
+msgstr "Nueva línea"

@@ -3,78 +3,78 @@
   <schema id="io.github.gac982.Termust" path="/io/github/termust/Termust/">
     <key name="files-panel" type="b">
       <default>false</default>
-      <summary>Mostrar el panel de archivos</summary>
-      <description>Recuerda si el panel lateral de archivos estaba abierto.</description>
+      <summary>Show the file panel</summary>
+      <description>Remember whether the file sidebar was open.</description>
     </key>
     <key name="files-follow-cwd" type="b">
       <default>true</default>
-      <summary>Seguir el directorio del panel activo</summary>
-      <description>El panel de archivos navega al cwd del panel de terminal activo.</description>
+      <summary>Follow the active pane directory</summary>
+      <description>The file panel navigates to the active terminal pane's cwd.</description>
     </key>
     <key name="files-show-hidden" type="b">
       <default>false</default>
-      <summary>Mostrar archivos ocultos</summary>
-      <description>Incluye entradas que empiezan con punto en el panel de archivos.</description>
+      <summary>Show hidden files</summary>
+      <description>Include dotfiles in the file panel.</description>
     </key>
     <key name="vertical-tabs" type="b">
       <default>false</default>
-      <summary>Pestañas verticales</summary>
-      <description>Muestra las pestañas en una lista lateral en vez de la barra superior.</description>
+      <summary>Vertical tabs</summary>
+      <description>Show tabs in a sidebar instead of the top bar.</description>
     </key>
     <key name="restore-session" type="b">
       <default>true</default>
-      <summary>Restaurar la sesión al iniciar</summary>
-      <description>Si está activo, Termust restaura pestañas, paneles y directorios de la última sesión.</description>
+      <summary>Restore the session on startup</summary>
+      <description>Restore tabs, panes and directories from the last session.</description>
     </key>
     <key name="theme" type="s">
       <default>'auto'</default>
-      <summary>Tema de terminal</summary>
-      <description>Id de tema o «auto» para seguir el modo oscuro/claro del sistema.</description>
+      <summary>Terminal theme</summary>
+      <description>Theme id or "auto" to follow the system light/dark mode.</description>
     </key>
     <key name="theme-dark" type="s">
       <default>'termust-dark'</default>
-      <summary>Tema para modo oscuro</summary>
-      <description>Tema usado cuando «theme» es «auto» y el sistema está en modo oscuro.</description>
+      <summary>Dark mode theme</summary>
+      <description>Theme used when "theme" is "auto" and the system is dark.</description>
     </key>
     <key name="theme-light" type="s">
       <default>'catppuccin-latte'</default>
-      <summary>Tema para modo claro</summary>
-      <description>Tema usado cuando «theme» es «auto» y el sistema está en modo claro.</description>
+      <summary>Light mode theme</summary>
+      <description>Theme used when "theme" is "auto" and the system is light.</description>
     </key>
     <key name="opacity" type="i">
       <default>0</default>
       <range min="0" max="80"/>
-      <summary>Transparencia del fondo</summary>
-      <description>Porcentaje de transparencia del fondo del terminal (0 = opaco, máximo 80). La barra y los paneles no se atenúan.</description>
+      <summary>Background transparency</summary>
+      <description>Terminal background transparency percentage (0 = opaque, max 80). The header bar and panels stay opaque.</description>
     </key>
     <key name="font-family" type="s">
       <default>''</default>
-      <summary>Tipografía del terminal</summary>
-      <description>Familia monoespaciada del terminal; vacía usa la del sistema.</description>
+      <summary>Terminal font</summary>
+      <description>Monospace family; empty uses the system font.</description>
     </key>
     <key name="font-size" type="d">
       <default>0.0</default>
       <range min="0.0" max="32.0"/>
-      <summary>Tamaño de fuente del terminal</summary>
-      <description>Tamaño base en puntos; 0 usa el del sistema. El zoom se aplica encima.</description>
+      <summary>Terminal font size</summary>
+      <description>Base size in points; 0 uses the system size. Zoom is applied on top.</description>
     </key>
     <key name="font-scale" type="d">
       <default>1.0</default>
       <range min="0.5" max="2.0"/>
-      <summary>Escala de fuente</summary>
-      <description>Multiplicador del tamaño de fuente del terminal (zoom).</description>
+      <summary>Font scale</summary>
+      <description>Terminal font size multiplier (zoom).</description>
     </key>
     <key name="shortcuts" type="a{ss}">
       <default>@a{ss} {}</default>
-      <summary>Atajos de teclado personalizados</summary>
-      <description>Mapa acción → combinación (por ejemplo copy=ctrl+shift+c).</description>
+      <summary>Custom keyboard shortcuts</summary>
+      <description>Action → chord map (for example copy=ctrl+shift+c).</description>
     </key>
     <!-- El path /io/github/termust/Termust/ es intencional aunque el app ID
          sea io.github.gac982.Termust: cambiarlo resetearía los ajustes. -->
     <key name="language" type="s">
       <default>'system'</default>
-      <summary>Idioma de la interfaz</summary>
-      <description>system, en o es. Se aplica al reiniciar.</description>
+      <summary>UI language</summary>
+      <description>system, en or es. Applied on restart.</description>
       <choices>
         <choice value="system"/>
         <choice value="en"/>

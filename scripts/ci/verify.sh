@@ -29,6 +29,10 @@ if grep -Eq '(^|[^[:alnum:]_-])@[a-z_]+|alpha\(' data/termust.css; then
     echo "termust.css usa colores/funciones CSS deprecadas" >&2
     exit 1
 fi
+if grep -Eq '#[0-9a-fA-F]{6}' data/termust.css; then
+    echo "termust.css usa colores fijos; usá variables de libadwaita" >&2
+    exit 1
+fi
 python3 scripts/check-cargo-sources.py
 
 echo "== stage 5: workspace tests =="

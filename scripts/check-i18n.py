@@ -119,6 +119,18 @@ def main() -> int:
                     return 1
                 used.setdefault(msgid, []).append(str(path.relative_to(ROOT)))
 
+            # Cadenas que se traducen desde una tabla o un match dinámico.
+            if path.name == "shortcuts.rs":
+                for match in re.finditer(r'=>\s*"((?:[^"\\]|\\.)*)"', text):
+                    used.setdefault(decode_rust(match.group(1)), []).append(
+                        str(path.relative_to(ROOT))
+                    )
+                for match in re.finditer(r'const SECTIONS[^=]*=\s*&\[([^\]]+)\]', text, re.S):
+                    for item in re.finditer(r'"((?:[^"\\]|\\.)*)"', match.group(1)):
+                        used.setdefault(decode_rust(item.group(1)), []).append(
+                            str(path.relative_to(ROOT))
+                        )
+
     missing = sorted(set(used) - translations.keys())
     errors = False
     if missing:
@@ -155,7 +167,7 @@ def main() -> int:
         for msgid in mismatched:
             print(f"  {msgid!r}", file=sys.stderr)
 
-    orphans = sorted(set(translations) - set(used))
+    orphans = sorted(set(translations) - set(used) - {""})
     if orphans:
         print(
             f"i18n: aviso: {len(orphans)} msgids sin uso estático "
