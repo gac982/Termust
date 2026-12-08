@@ -999,6 +999,36 @@ impl TabManager {
         self.entries[index].panes.keys().copied().collect()
     }
 
+    /// Cantidad de paneles abiertos (para no recalcular el presupuesto cada
+    /// 500 ms si no cambió).
+    pub fn panel_count(&self) -> usize {
+        self.entries.iter().map(|entry| entry.panes.len()).sum()
+    }
+
+    /// Firma barata del estado de pestañas/paneles: si no cambia, no hace
+    /// falta construir el snapshot completo para guardar la sesión.
+    pub fn signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for entry in &self.entries {
+            entry.id.hash(&mut hasher);
+            entry.panes.len().hash(&mut hasher);
+            for (pane, view) in &entry.panes {
+                pane.hash(&mut hasher);
+                view.cwd().hash(&mut hasher);
+            }
+        }
+        let model = self.model.borrow();
+        for tab in model.tabs() {
+            tab.id.hash(&mut hasher);
+            tab.cwd.hash(&mut hasher);
+            tab.active_pane.hash(&mut hasher);
+            tab.title_override.hash(&mut hasher);
+            tab.theme_id.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     pub fn active_cwd(&self) -> Option<PathBuf> {
         let index = self.active_entry_index()?;
         let entry = &self.entries[index];
@@ -1112,9 +1142,15 @@ impl TabManager {
                 .or_else(|| view.and_then(|view| view.foreground_command()));
             let exited = entry.panes.values().any(|view| view.exited());
             if let Some(view) = view {
-                let last = view.recent_lines(1).join(" ");
-                if !last.is_empty() {
-                    view.set_accessible_description(&last);
+                // Solo la pestaña visible y solo cuando hubo salida nueva:
+                // recent_lines copia toda la grilla.
+                if Some(entry.page.as_ptr()) == selected
+                    && view.output_age().map(|age| age < Duration::from_secs(2)) == Some(true)
+                {
+                    let last = view.recent_lines(1).join(" ");
+                    if !last.is_empty() {
+                        view.set_accessible_description(&last);
+                    }
                 }
             }
             let mut pane_lines = Vec::new();

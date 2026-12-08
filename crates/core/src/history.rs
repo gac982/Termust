@@ -5,7 +5,7 @@
 //! del scrollback porque el texto vive acá.
 
 use crate::tabs::PaneId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 pub const MAX_ENTRIES: usize = 10_000;
@@ -29,6 +29,8 @@ pub struct HistoryEntry {
     pub sequence: u64,
     /// Paneles que ejecutaron el comando (vacío para el historial importado).
     pub panes: BTreeSet<PaneId>,
+    /// Texto en minúsculas, precalculado para no repetirlo en cada búsqueda.
+    text_lower: String,
 }
 
 impl HistoryEntry {
@@ -39,8 +41,10 @@ impl HistoryEntry {
         exit_code: Option<i32>,
         source: HistorySource,
     ) -> Self {
+        let text = text.into();
+        let text_lower = text.to_lowercase();
         Self {
-            text: text.into(),
+            text,
             cwd: cwd.into(),
             timestamp,
             exit_code,
@@ -48,6 +52,7 @@ impl HistoryEntry {
             last_used: 0,
             sequence: 0,
             panes: BTreeSet::new(),
+            text_lower,
         }
     }
 
@@ -61,6 +66,8 @@ impl HistoryEntry {
 #[derive(Default)]
 pub struct HistoryIndex {
     entries: Vec<HistoryEntry>,
+    /// texto → índice en `entries`, para deduplicar en O(1).
+    positions: HashMap<String, usize>,
     bytes: usize,
     clock: u64,
 }
@@ -84,18 +91,20 @@ impl HistoryIndex {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.positions.clear();
         self.bytes = 0;
     }
 
     pub fn insert(&mut self, mut entry: HistoryEntry) {
         entry.text = entry.text.trim().to_string();
+        entry.text_lower = entry.text.to_lowercase();
         if entry.text.is_empty() || entry.text.len() > MAX_ENTRY_BYTES {
             return;
         }
         self.clock += 1;
         let clock = self.clock;
 
-        if let Some(pos) = self.entries.iter().position(|e| e.text == entry.text) {
+        if let Some(pos) = self.positions.get(&entry.text).copied() {
             let old_cost = entry_cost(&self.entries[pos]);
             {
                 let existing = &mut self.entries[pos];
@@ -119,6 +128,8 @@ impl HistoryIndex {
             entry.last_used = clock;
             entry.sequence = clock;
             self.bytes += entry_cost(&entry);
+            self.positions
+                .insert(entry.text.clone(), self.entries.len());
             self.entries.push(entry);
         }
         self.enforce();
@@ -157,8 +168,7 @@ impl HistoryIndex {
                     continue;
                 }
             }
-            let text = entry.text.to_lowercase();
-            let Some(score) = score(&text, &query) else {
+            let Some(score) = score(&entry.text_lower, &query) else {
                 continue;
             };
             let rank = match entry.source {
@@ -180,6 +190,7 @@ impl HistoryIndex {
     }
 
     fn enforce(&mut self) {
+        let mut removed = false;
         while self.entries.len() > MAX_ENTRIES || self.bytes > MAX_BYTES {
             let Some(index) = self
                 .entries
@@ -192,6 +203,14 @@ impl HistoryIndex {
             };
             let entry = self.entries.remove(index);
             self.bytes = self.bytes.saturating_sub(entry_cost(&entry));
+            removed = true;
+        }
+        if removed {
+            // Las posiciones cambian al evictar: reconstruir una vez.
+            self.positions.clear();
+            for (index, entry) in self.entries.iter().enumerate() {
+                self.positions.insert(entry.text.clone(), index);
+            }
         }
     }
 }

@@ -1417,6 +1417,7 @@ dependencies = [
  "termust-text-render",
  "termust-ui",
  "termust-vault",
+ "zeroize",
 ]
 
 [[package]]

@@ -72,6 +72,11 @@ pub fn default_shell() -> PathBuf {
 
 /// Lee el shell de login del usuario en el host (no el $SHELL del sandbox).
 fn host_login_shell() -> Option<PathBuf> {
+    static CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CACHE.get_or_init(login_shell_uncached).clone()
+}
+
+fn login_shell_uncached() -> Option<PathBuf> {
     let uid = unsafe { libc::getuid() }.to_string();
     let out = std::process::Command::new("flatpak-spawn")
         .args(["--host", "getent", "passwd", &uid])

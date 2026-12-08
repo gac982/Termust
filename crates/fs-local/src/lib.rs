@@ -117,12 +117,9 @@ pub fn list_dir(path: &Path, include_hidden: bool) -> Result<Vec<FileEntry>, FsE
 
 /// Ordena carpetas primero y luego por nombre sin distinguir mayúsculas.
 pub fn sort_entries(entries: &mut [FileEntry]) {
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    // Clave cacheada: 1 lowercase por entrada, no 2 por comparación.
+    entries
+        .sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone()));
 }
 
 /// Subcadena case-insensitive; vacío coincide con todo.

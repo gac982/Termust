@@ -173,6 +173,16 @@ pub trait TerminalEngine {
     fn cwd(&self) -> Option<&PathBuf>;
     fn prompt(&self) -> PromptStatus;
 
+    /// Modos VT actuales sin copiar la grilla completa.
+    fn modes(&self) -> Modes {
+        Modes::default()
+    }
+
+    /// Líneas en el scrollback sin copiar la grilla completa.
+    fn history_size(&self) -> usize {
+        0
+    }
+
     /// Comando que el shell está ejecutando ahora (OSC 133;C), si lo reporta.
     /// Funciona aunque el PTY viva en el host (Flatpak), donde `/proc` no es
     /// visible desde el sandbox.

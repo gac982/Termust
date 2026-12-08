@@ -1098,6 +1098,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         let tab_sidebar = tab_sidebar.clone();
         let git_panel = git_panel.clone();
         let window = window.clone();
+        let tabs_button = tabs_button.clone();
         let agent_catalog = agent_catalog.clone();
         let agent_bar = agent_bar.clone();
         let agent_icon = agent_icon.clone();
@@ -1106,6 +1107,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         let agent_dot = agent_dot.clone();
         let last_followed: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let last_git_cwd: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+        let last_panels: Rc<Cell<usize>> = Rc::new(Cell::new(usize::MAX));
         glib::timeout_add_local(Duration::from_millis(500), move || {
             if manager.borrow_mut().close_exited() {
                 let window = window.clone();
@@ -1113,7 +1115,11 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                 return glib::ControlFlow::Continue;
             }
             manager.borrow_mut().update_titles();
-            manager.borrow().apply_scrollback_budget();
+            let panels = manager.borrow().panel_count();
+            if panels != last_panels.get() {
+                last_panels.set(panels);
+                manager.borrow().apply_scrollback_budget();
+            }
             manager.borrow_mut().update_agents(&agent_catalog);
             let agent = manager.borrow().active_agent();
             update_agent_bar(
@@ -1124,7 +1130,9 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                 &agent_dot,
                 agent.as_ref(),
             );
-            tab_sidebar.refresh();
+            if tabs_button.is_active() {
+                tab_sidebar.refresh();
+            }
             if files_split.shows_sidebar() {
                 if let Some(cwd) = manager.borrow().active_cwd() {
                     if cwd.is_dir() {
@@ -3691,17 +3699,22 @@ fn main() {}
         no_restore || testing || std::env::var_os("TERMUST_SESSION_NO_RESTORE_TEST").is_some();
     if !read_only {
         let saver = SessionSaver::start(session_path.clone());
-        let last: Rc<RefCell<Option<termust_store::SessionSnapshot>>> = Rc::new(RefCell::new(None));
+        let last_sig: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
         {
             let manager = manager.clone();
             let saver = saver.clone();
-            let last = last.clone();
+            let last_sig = last_sig.clone();
+            let window = window.clone();
             glib::timeout_add_local(Duration::from_secs(1), move || {
                 if let Ok(manager) = manager.try_borrow() {
-                    let snapshot = manager.snapshot();
-                    if last.borrow().as_ref() != Some(&snapshot) {
-                        saver.schedule(snapshot.clone());
-                        *last.borrow_mut() = Some(snapshot);
+                    let window_sig = (window.width() as u64)
+                        ^ ((window.height() as u64) << 20)
+                        ^ ((window.is_maximized() as u64) << 40)
+                        ^ ((window.is_fullscreen() as u64) << 41);
+                    let signature = manager.signature() ^ window_sig;
+                    if last_sig.get() != Some(signature) {
+                        last_sig.set(Some(signature));
+                        saver.schedule(manager.snapshot());
                     }
                 }
                 glib::ControlFlow::Continue

@@ -216,21 +216,7 @@ impl TerminalEngine for AlacrittyEngine {
                     && content.cursor.point.line.0 + offset >= 0
                     && content.cursor.point.line.0 + offset < self.size.rows as i32,
             },
-            modes: Modes {
-                alt_screen: content.mode.contains(TermMode::ALT_SCREEN),
-                bracketed_paste: content.mode.contains(TermMode::BRACKETED_PASTE),
-                app_cursor: content.mode.contains(TermMode::APP_CURSOR),
-                mouse_click: content.mode.intersects(
-                    TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
-                ),
-                mouse_drag: content
-                    .mode
-                    .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION),
-                mouse_motion: content.mode.contains(TermMode::MOUSE_MOTION),
-                sgr_mouse: content.mode.contains(TermMode::SGR_MOUSE),
-                utf8_mouse: content.mode.contains(TermMode::UTF8_MOUSE),
-                show_cursor: content.mode.contains(TermMode::SHOW_CURSOR),
-            },
+            modes: modes_from(content.mode),
             display_offset: content.display_offset,
             history_size: self.term.grid().history_size(),
         }
@@ -296,6 +282,30 @@ impl TerminalEngine for AlacrittyEngine {
 
     fn bracketed_paste(&self) -> bool {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    fn modes(&self) -> Modes {
+        modes_from(*self.term.mode())
+    }
+
+    fn history_size(&self) -> usize {
+        self.term.grid().history_size()
+    }
+}
+
+fn modes_from(mode: TermMode) -> Modes {
+    Modes {
+        alt_screen: mode.contains(TermMode::ALT_SCREEN),
+        bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+        app_cursor: mode.contains(TermMode::APP_CURSOR),
+        mouse_click: mode.intersects(
+            TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+        ),
+        mouse_drag: mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION),
+        mouse_motion: mode.contains(TermMode::MOUSE_MOTION),
+        sgr_mouse: mode.contains(TermMode::SGR_MOUSE),
+        utf8_mouse: mode.contains(TermMode::UTF8_MOUSE),
+        show_cursor: mode.contains(TermMode::SHOW_CURSOR),
     }
 }
 

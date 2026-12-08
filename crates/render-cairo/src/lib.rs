@@ -8,11 +8,38 @@ use pangocairo::functions::{create_layout, show_layout};
 use termust_core::terminal::{Cell, Color, Rgb, Snapshot};
 use termust_text_render::{resolve_color, CellMetrics, FontSpec, PaintOpts, TextRenderer, Theme};
 
-pub struct CairoRenderer;
+pub struct CairoRenderer {
+    /// La métrica de "M" es cara (shaping) y no cambia entre frames.
+    metrics: std::cell::RefCell<Option<(String, f64, CellMetrics)>>,
+}
 
 impl CairoRenderer {
     pub fn new() -> Self {
-        Self
+        Self {
+            metrics: std::cell::RefCell::new(None),
+        }
+    }
+
+    fn cached_metrics(&self, ctx: &Context, font: &FontSpec) -> CellMetrics {
+        if let Some((family, size, metrics)) = self.metrics.borrow().as_ref() {
+            if family == &font.family && (*size - font.size).abs() < f64::EPSILON {
+                return *metrics;
+            }
+        }
+        let metrics = self.measure(ctx, font);
+        *self.metrics.borrow_mut() = Some((font.family.clone(), font.size, metrics));
+        metrics
+    }
+
+    fn measure(&self, ctx: &Context, font: &FontSpec) -> CellMetrics {
+        let layout = Self::make_layout(ctx, font, false, false);
+        layout.set_text("M");
+        let (w, h) = layout.pixel_size();
+        CellMetrics {
+            width: w.max(1) as f64,
+            height: h.max(1) as f64,
+            baseline: h as f64 * 0.8,
+        }
     }
 
     fn font_desc(font: &FontSpec, bold: bool, italic: bool) -> FontDescription {
@@ -45,14 +72,7 @@ impl Default for CairoRenderer {
 
 impl TextRenderer for CairoRenderer {
     fn metrics(&self, ctx: &Context, font: &FontSpec) -> CellMetrics {
-        let layout = Self::make_layout(ctx, font, false, false);
-        layout.set_text("M");
-        let (w, h) = layout.pixel_size();
-        CellMetrics {
-            width: w.max(1) as f64,
-            height: h.max(1) as f64,
-            baseline: h as f64 * 0.8,
-        }
+        self.cached_metrics(ctx, font)
     }
 
     fn paint(&self, ctx: &Context, snapshot: &Snapshot, theme: &Theme, opts: &PaintOpts) {
@@ -69,6 +89,15 @@ impl TextRenderer for CairoRenderer {
         ctx.paint().ok();
 
         let layout = Self::make_layout(ctx, &opts.font, false, false);
+        // Cuatro descripciones por frame en vez de una por tramo.
+        let descs = [
+            Self::font_desc(&opts.font, false, false),
+            Self::font_desc(&opts.font, true, false),
+            Self::font_desc(&opts.font, false, true),
+            Self::font_desc(&opts.font, true, true),
+        ];
+        let mut last_desc: Option<usize> = None;
+        let mut text = String::new();
         let mut glyph_layouts: HashMap<(char, bool, bool), Layout> = HashMap::new();
 
         for row in 0..snapshot.size.rows {
@@ -94,7 +123,7 @@ impl TextRenderer for CairoRenderer {
                 let y = row as f64 * ch;
 
                 let mut end = col + 1;
-                let mut text = String::new();
+                text.clear();
                 if !cell.attrs.hidden {
                     text.push(cell.ch);
                 }
@@ -138,13 +167,15 @@ impl TextRenderer for CairoRenderer {
                     ctx.fill().ok();
                 }
 
-                if !text.is_empty() {
+                let spaces_only = text.chars().all(|ch| ch == ' ');
+                if !text.is_empty() && (cell.attrs.underline || !spaces_only) {
+                    let desc_index =
+                        usize::from(cell.attrs.bold) + 2 * usize::from(cell.attrs.italic);
+                    if last_desc != Some(desc_index) {
+                        layout.set_font_description(Some(&descs[desc_index]));
+                        last_desc = Some(desc_index);
+                    }
                     layout.set_text(&text);
-                    layout.set_font_description(Some(&Self::font_desc(
-                        &opts.font,
-                        cell.attrs.bold,
-                        cell.attrs.italic,
-                    )));
                     ctx.set_source_rgb(
                         fg.r as f64 / 255.0,
                         fg.g as f64 / 255.0,
@@ -184,7 +215,7 @@ impl TextRenderer for CairoRenderer {
                     if cell.attrs.underline {
                         ctx.set_line_width(1.0);
                         ctx.move_to(x, y + ch - 1.0);
-                        ctx.line_to(x + text.chars().count() as f64 * cw, y + ch - 1.0);
+                        ctx.line_to(x + (end - col) as f64 * cw, y + ch - 1.0);
                         ctx.stroke().ok();
                     }
                 }

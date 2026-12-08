@@ -5,9 +5,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{Parser, Query, QueryCursor, Tree};
 
@@ -491,7 +493,7 @@ fn run_query(
     offset: usize,
     spans: &mut Vec<HighlightSpan>,
 ) {
-    let Ok(query) = Query::new(grammar, source) else {
+    let Some(query) = cached_query(grammar, source) else {
         return;
     };
     let names = query.capture_names();
@@ -516,6 +518,21 @@ fn run_query(
             }
         }
     }
+}
+
+/// Compilar una query S-expression es caro y el texto es constante: se
+/// cachea por lenguaje de consulta para no repetirlo en cada scroll.
+fn cached_query(grammar: &tree_sitter::Language, source: &str) -> Option<Arc<Query>> {
+    static QUERIES: OnceLock<Mutex<HashMap<String, Arc<Query>>>> = OnceLock::new();
+    let queries = QUERIES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = queries.lock() {
+        if let Some(query) = guard.get(source) {
+            return Some(query.clone());
+        }
+    }
+    let query = Arc::new(Query::new(grammar, source).ok()?);
+    let mut guard = queries.lock().ok()?;
+    Some(guard.entry(source.to_string()).or_insert(query).clone())
 }
 
 fn classify(capture: &str) -> Option<HighlightKind> {
@@ -607,6 +624,15 @@ mod tests {
 
     struct TempDir {
         path: PathBuf,
+    }
+
+    #[test]
+    fn queries_are_cached_across_calls() {
+        let grammar: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+        let source = tree_sitter_rust::HIGHLIGHTS_QUERY;
+        let first = cached_query(&grammar, source).expect("query");
+        let second = cached_query(&grammar, source).expect("query");
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 
     impl TempDir {

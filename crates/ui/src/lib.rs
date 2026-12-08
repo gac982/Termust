@@ -506,7 +506,9 @@ impl TerminalView {
             let exit_code = exit_code.clone();
             let last_output = last_output.clone();
             let area_weak = area.downgrade();
-            glib::timeout_add_local(Duration::from_millis(16), move || {
+            let source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+
+            let body: Rc<dyn Fn()> = Rc::new(move || {
                 let mut got = false;
                 while let Ok(ev) = events.try_recv() {
                     match ev {
@@ -541,12 +543,39 @@ impl TerminalView {
                         a.queue_draw();
                     }
                 }
-                if area_weak.upgrade().is_some() {
-                    glib::ControlFlow::Continue
-                } else {
-                    glib::ControlFlow::Break
-                }
             });
+
+            let schedule: Rc<dyn Fn()> = {
+                let source = source.clone();
+                let body = body.clone();
+                Rc::new(move || {
+                    if source.borrow().is_some() {
+                        return;
+                    }
+                    let body = body.clone();
+                    let id = glib::timeout_add_local(Duration::from_millis(16), move || {
+                        body();
+                        glib::ControlFlow::Continue
+                    });
+                    *source.borrow_mut() = Some(id);
+                })
+            };
+            {
+                // Sin timer en pestañas ocultas: 0 wakeups por panel inactivo.
+                let schedule = schedule.clone();
+                area.connect_map(move |_| schedule());
+            }
+            {
+                let source = source.clone();
+                area.connect_unmap(move |_| {
+                    if let Some(id) = source.borrow_mut().take() {
+                        id.remove();
+                    }
+                });
+            }
+            if area.is_mapped() {
+                schedule();
+            }
         }
 
         Self {
@@ -705,7 +734,7 @@ impl TerminalView {
     }
 
     pub fn modes(&self) -> Modes {
-        self.engine.borrow_mut().snapshot().modes
+        self.engine.borrow().modes()
     }
 
     /// Simula un clic directo al PTY (diagnóstico de mouse, no es un atajo).
@@ -726,7 +755,7 @@ impl TerminalView {
     }
 
     pub fn history_size(&self) -> usize {
-        self.engine.borrow_mut().snapshot().history_size
+        self.engine.borrow().history_size()
     }
 
     /// Texto accesible para lectores de pantalla (última línea visible).
