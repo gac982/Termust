@@ -52,7 +52,18 @@ jobs:
       - name: Set reproducible timestamp
         run: |
           set -euo pipefail
-          printf 'SOURCE_DATE_EPOCH=%s\n' "$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          # El checkout en el contenedor queda a nombre de otro usuario; sin
+          # esto git falla con "dubious ownership" y el valor queda vacío.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          epoch=$(git log -1 --format=%ct)
+          case "$epoch" in
+            ''|*[!0-9]*)
+              echo "invalid SOURCE_DATE_EPOCH: '$epoch'" >&2
+              exit 1
+              ;;
+          esac
+          echo "SOURCE_DATE_EPOCH=$epoch"
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$epoch" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
