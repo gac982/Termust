@@ -524,6 +524,10 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
     tab_overview.set_view(Some(manager.borrow().tab_view()));
     tab_overview.set_enable_new_tab(false);
     tab_overview.set_enable_search(false);
+    // La vista de pestañas trae su propia cabecera; sin esto repite los
+    // controles de ventana y quedan dos juegos de minimizar/maximizar/cerrar.
+    tab_overview.set_show_start_title_buttons(false);
+    tab_overview.set_show_end_title_buttons(false);
     // Cerrado sigue siendo un overlay visible que, si es targetable, se come
     // todos los clics del terminal y de los sidebars.
     tab_overview.set_can_target(false);
@@ -3559,13 +3563,18 @@ fn main() {}
                 let app3 = app2.clone();
                 glib::timeout_add_local_once(Duration::from_millis(400), move || {
                     let overview = tab_overview3.is_open();
+                    // La cabecera interna del overview no debe repetir los
+                    // controles de ventana de la barra principal.
+                    let own_controls = tab_overview3.shows_start_title_buttons()
+                        || tab_overview3.shows_end_title_buttons();
                     tab_overview3.set_open(false);
                     eprintln!(
-                        "termust-hig-test: atajos+acerca+overview={} {}",
+                        "termust-hig-test: atajos+acerca+overview={} {}, controles-propios={}",
                         if overview { "vista" } else { "cerrada" },
-                        if overview { "ok" } else { "FAIL" }
+                        if overview { "ok" } else { "FAIL" },
+                        if own_controls { "FAIL" } else { "off ok" }
                     );
-                    if !overview {
+                    if !overview || own_controls {
                         std::process::exit(1);
                     }
                     app3.quit();
