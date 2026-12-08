@@ -75,8 +75,11 @@ jobs:
           ./scripts/flatpak-src.sh
 
       - name: Build Flatpak
-        uses: flatpak/flatpak-github-actions/flatpak-builder@0fadf5d65cdfbdb9c94c7a2f3637c41206cc1a70 # v6
-        with:
-          bundle: termust-ci.flatpak
-          manifest-path: flatpak/io.github.gac982.Termust.yml
-          cache-key: flatpak-ci-${{ hashFiles('Cargo.lock') }}
+        run: |
+          set -euo pipefail
+          rm -rf repo
+          flatpak-builder --repo=repo --disable-rofiles-fuse \
+            --install-deps-from=flathub --subject="Built from ${GITHUB_SHA:-local}" \
+            --force-clean --default-branch=master --arch=x86_64 \
+            --state-dir=.flatpak-builder build-dir flatpak/io.github.gac982.Termust.yml
+          flatpak build-bundle repo termust-ci.flatpak io.github.gac982.Termust
