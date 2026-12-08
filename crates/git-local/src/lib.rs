@@ -5,9 +5,10 @@
 //! salvo stage/unstage/commit explícitos.
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +43,80 @@ impl std::error::Error for GitError {}
 /// Ejecuta git en un directorio. La app lo implementa sobre `host-exec`.
 pub trait GitRunner: Send + Sync {
     fn run(&self, cwd: &Path, args: &[OsString]) -> Result<Output, GitError>;
+
+    /// Como `run`, pero corta stdout en `max_bytes` para no materializar
+    /// salidas enormes (diffs). El runner real lo implementa leyendo el pipe.
+    fn run_limited(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        max_bytes: usize,
+    ) -> Result<LimitedOutput, GitError> {
+        let output = self.run(cwd, args)?;
+        Ok(limit_output(output, max_bytes))
+    }
+}
+
+/// Salida de un comando con stdout acotado.
+pub struct LimitedOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub status: std::process::ExitStatus,
+    pub truncated: bool,
+}
+
+fn limit_output(mut output: Output, max_bytes: usize) -> LimitedOutput {
+    let truncated = output.stdout.len() > max_bytes;
+    output.stdout.truncate(max_bytes);
+    LimitedOutput {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        status: output.status,
+        truncated,
+    }
+}
+
+/// Ejecuta un comando leyendo stdout hasta `max_bytes + 1` y corta el proceso
+/// si se pasó. stderr se drena en paralelo para no bloquear el pipe.
+pub fn run_limited_command(
+    mut command: Command,
+    max_bytes: usize,
+) -> std::io::Result<LimitedOutput> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("sin stdout"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| std::io::Error::other("sin stderr"))?;
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr.read_to_end(&mut buffer);
+        buffer
+    });
+    let mut buffer = Vec::new();
+    stdout
+        .by_ref()
+        .take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut buffer)?;
+    let truncated = buffer.len() > max_bytes;
+    buffer.truncate(max_bytes);
+    if truncated {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(LimitedOutput {
+        stdout: buffer,
+        stderr,
+        status,
+        truncated,
+    })
 }
 
 /// Runner directo para tests y para uso local fuera de Flatpak.
@@ -49,11 +124,28 @@ pub struct ProcessGitRunner;
 
 impl GitRunner for ProcessGitRunner {
     fn run(&self, cwd: &Path, args: &[OsString]) -> Result<Output, GitError> {
-        Command::new("git")
+        let mut command = Command::new("git");
+        command
             .current_dir(cwd)
             .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        command
             .output()
+            .map_err(|error| GitError::Io(format!("no se pudo ejecutar git: {error}")))
+    }
+
+    fn run_limited(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        max_bytes: usize,
+    ) -> Result<LimitedOutput, GitError> {
+        let mut command = Command::new("git");
+        command
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        run_limited_command(command, max_bytes)
             .map_err(|error| GitError::Io(format!("no se pudo ejecutar git: {error}")))
     }
 }
@@ -226,12 +318,20 @@ impl Git {
             args.push(OsString::from("--"));
             args.push(relative.into_os_string());
         }
-        let output = self.runner.run(&repo.root, &args)?;
-        let output = ensure_success(output)?;
+        // ~512 bytes por línea alcanza para 5k/20k líneas; el parser además
+        // corta exacto en `cap` líneas.
+        let max_bytes = cap.saturating_mul(512).max(64 * 1024);
+        let output = self.runner.run_limited(&repo.root, &args, max_bytes)?;
+        let output = ensure_limited_success(output)?;
         let text = String::from_utf8_lossy(&output.stdout);
         let mut lines = Vec::new();
         let mut binary = false;
+        let mut truncated = output.truncated;
         for line in text.lines() {
+            if lines.len() >= cap {
+                truncated = true;
+                break;
+            }
             if line.starts_with("Binary files ") || line.contains("GIT binary patch") {
                 binary = true;
                 break;
@@ -260,10 +360,6 @@ impl Git {
         }
         if binary {
             lines.clear();
-        }
-        let truncated = lines.len() > cap;
-        if truncated {
-            lines.truncate(cap);
         }
         Ok(Diff {
             lines,
@@ -395,6 +491,18 @@ pub fn commit_hint(message: &str) -> CommitHint {
 
 fn ensure_success(output: Output) -> Result<Output, GitError> {
     if output.status.success() {
+        return Ok(output);
+    }
+    Err(GitError::Exit {
+        code: output.status.code(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    })
+}
+
+fn ensure_limited_success(output: LimitedOutput) -> Result<LimitedOutput, GitError> {
+    // Si cortamos por presupuesto, matamos git a propósito: el stdout parcial
+    // ya alcanza para mostrar el diff truncado.
+    if output.status.success() || output.truncated {
         return Ok(output);
     }
     Err(GitError::Exit {
@@ -805,6 +913,16 @@ mod tests {
             .expect("diff full");
         assert!(!full.truncated);
         assert!(full.lines.len() > 6_000);
+    }
+
+    #[test]
+    fn limited_command_stops_after_the_byte_budget() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "seq 1 100000"]);
+        let output = run_limited_command(command, 128).expect("comando");
+        assert!(output.truncated);
+        assert_eq!(output.stdout.len(), 128);
+        assert!(output.stdout.starts_with(b"1\n2\n"));
     }
 
     #[test]

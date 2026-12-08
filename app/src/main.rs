@@ -418,6 +418,17 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
     let diff_view = diff_view::DiffView::new();
     viewer.set_diff_page(diff_view.widget());
     {
+        let viewer = Rc::downgrade(&viewer);
+        let theme_appearance = appearance.clone();
+        appearance.on_change(move || {
+            if let Some(viewer) = viewer.upgrade() {
+                viewer.apply_colors(&viewer::ViewerColors::from_theme(
+                    &theme_appearance.render_theme(None),
+                ));
+            }
+        });
+    }
+    {
         let weak = Rc::downgrade(&viewer);
         let diff_view = diff_view.clone();
         viewer.set_on_page_changed(move |diff| {
@@ -1063,15 +1074,12 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                 }
                 Action::ZoomIn => {
                     appearance.zoom(1);
-                    mgr.refresh_appearance();
                 }
                 Action::ZoomOut => {
                     appearance.zoom(-1);
-                    mgr.refresh_appearance();
                 }
                 Action::ZoomReset => {
                     appearance.set_font_scale(1.0);
-                    mgr.refresh_appearance();
                 }
                 _ => {}
             }
@@ -1112,7 +1120,9 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         let last_followed: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let last_git_cwd: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let last_panels: Rc<Cell<usize>> = Rc::new(Cell::new(usize::MAX));
-        glib::timeout_add_local(Duration::from_millis(500), move || {
+        // Latido de estado: títulos, agentes, panel de archivos y flush del
+        // historial. 1 s alcanza y evita despertar dos veces por segundo.
+        glib::timeout_add_local(Duration::from_secs(1), move || {
             if manager.borrow_mut().close_exited() {
                 let window = window.clone();
                 glib::idle_add_local_once(move || window.close());
@@ -1800,7 +1810,6 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                     );
                     failed |= !ok;
                 };
-                manager2.borrow().refresh_appearance();
                 let state = manager2
                     .borrow()
                     .active_view()

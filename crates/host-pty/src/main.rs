@@ -12,6 +12,8 @@
 use std::ffi::CString;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// Restaura los atributos del terminal de transporte al salir.
@@ -57,8 +59,15 @@ impl Drop for TermiosGuard {
     }
 }
 
-fn debug(msg: &str) {
-    let Some(path) = std::env::var_os("TERMUST_HOST_PTY_LOG") else {
+fn log_path() -> Option<&'static Path> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| std::env::var_os("TERMUST_HOST_PTY_LOG").map(PathBuf::from))
+        .as_deref()
+}
+
+/// Solo formatea el mensaje si hay un log configurado.
+fn debug_with(path: Option<&Path>, msg: impl FnOnce() -> String) {
+    let Some(path) = path else {
         return;
     };
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -66,12 +75,18 @@ fn debug(msg: &str) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(f, "{msg}");
+        let _ = writeln!(f, "{}", msg());
     }
 }
 
+macro_rules! debug {
+    ($($arg:tt)*) => {
+        debug_with(log_path(), || format!($($arg)*))
+    };
+}
+
 fn main() {
-    debug("start");
+    debug!("start");
     let mut raw = std::env::args_os().skip(1);
     let first = raw.next();
     let args: Vec<std::ffi::OsString> = match first {
@@ -105,9 +120,9 @@ fn main() {
     let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
     ptrs.push(std::ptr::null());
 
-    debug(&format!("outer_ws={:?}", get_winsize(0)));
+    debug!("outer_ws={:?}", get_winsize(0));
     let pid = unsafe { libc::fork() };
-    debug(&format!("fork pid={pid}"));
+    debug!("fork pid={pid}");
     if pid < 0 {
         eprintln!("termust-host-pty: fork: {}", io::Error::last_os_error());
         std::process::exit(1);
@@ -232,17 +247,14 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
             },
         ];
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, 150) };
-        debug(&format!(
-            "poll n={n} in={} out={}",
-            fds[0].revents, fds[1].revents
-        ));
+        debug!("poll n={n} in={} out={}", fds[0].revents, fds[1].revents);
         if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             break;
         }
 
         if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
             let len = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
-            debug(&format!("stdin read len={len}"));
+            debug!("stdin read len={len}");
             if len == 0 {
                 // El sandbox cerró el PTY de transporte: el teardown final
                 // cierra el master y señala al grupo.
@@ -365,5 +377,30 @@ fn exit_code(status: i32) -> i32 {
         128 + libc::WTERMSIG(status)
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_does_not_build_the_message_without_a_log() {
+        debug_with(None, || panic!("no debe formatearse"));
+    }
+
+    #[test]
+    fn debug_appends_the_message_when_a_log_is_configured() {
+        let path = std::env::temp_dir().join(format!(
+            "termust-host-pty-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        debug_with(Some(&path), || "hola".to_string());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hola\n");
+        let _ = std::fs::remove_file(path);
     }
 }

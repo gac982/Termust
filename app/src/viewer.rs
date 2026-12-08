@@ -810,7 +810,14 @@ impl Viewer {
         let _ = std::thread::Builder::new()
             .name("termust-syntax".into())
             .spawn(move || {
-                let _ = tx.send(Parsed::new(language, &content));
+                let payload = Parsed::new(language, &content).map(|parsed| {
+                    // folds/outline recorren el árbol completo: hacerlo antes de
+                    // volver al hilo GTK.
+                    let folds = parsed.folds();
+                    let outline = parsed.outline();
+                    (parsed, folds, outline)
+                });
+                let _ = tx.send(payload);
             });
         let weak = self.self_weak.clone();
         let source =
@@ -828,14 +835,21 @@ impl Viewer {
         self.poll.set(Some(source));
     }
 
-    fn apply_parsed(self: &Rc<Self>, parsed: Option<Parsed>) {
+    /// Recolorea los tags existentes cuando cambia el tema, sin reabrir el
+    /// archivo ni perder el resaltado actual.
+    pub fn apply_colors(&self, colors: &ViewerColors) {
+        for (kind, tag) in &self.tags {
+            tag.set_foreground(Some(colors.color(*kind)));
+        }
+        self.gutter.queue_draw();
+    }
+
+    fn apply_parsed(self: &Rc<Self>, parsed: Option<(Parsed, Vec<FoldRegion>, Vec<OutlineItem>)>) {
         self.spinner.stop();
         self.spinner.set_visible(false);
-        let Some(parsed) = parsed else {
+        let Some((parsed, folds, outline)) = parsed else {
             return;
         };
-        let folds = parsed.folds();
-        let outline = parsed.outline();
         self.state.folds.replace(folds);
         self.outline.replace(outline.clone());
         self.state.parsed.replace(Some(parsed));
@@ -937,10 +951,14 @@ impl Viewer {
             };
             parsed.highlight_lines(first, last)
         };
-        let start = self.buffer.start_iter();
-        let end = self.buffer.end_iter();
-        for tag in self.tags.values() {
-            self.buffer.remove_tag(tag, &start, &end);
+        // Borrar solo el resaltado anterior: recorrer todo el buffer en cada
+        // scroll es O(documento) y se nota en archivos grandes.
+        if let Some((first, last)) = self.state.highlighted.get() {
+            if let Some((start, end)) = self.line_span_iters(first, last) {
+                for tag in self.tags.values() {
+                    self.buffer.remove_tag(tag, &start, &end);
+                }
+            }
         }
         for span in &spans {
             let Some((start_iter, end_iter)) = self.byte_range_to_iters(span.start, span.end)
@@ -953,6 +971,13 @@ impl Viewer {
         }
         self.state.highlighted.set(Some((first, last)));
         self.highlight_count.set(spans.len());
+    }
+
+    fn line_span_iters(&self, first: usize, last: usize) -> Option<(gtk::TextIter, gtk::TextIter)> {
+        let start = self.buffer.iter_at_line_index(first as i32, 0)?;
+        let mut end = self.buffer.iter_at_line_index(last as i32, 0)?;
+        end.forward_to_line_end();
+        Some((start, end))
     }
 
     fn byte_range_to_iters(

@@ -3,7 +3,7 @@ use gtk::glib;
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
@@ -38,12 +38,25 @@ fn read_history(path: &Path) -> Option<String> {
 }
 
 pub fn import_histories(home: &Path) -> Vec<HistoryEntry> {
+    fn push_unique(
+        out: &mut Vec<HistoryEntry>,
+        seen: &mut HashSet<String>,
+        entries: Vec<HistoryEntry>,
+    ) {
+        for entry in entries {
+            if seen.insert(entry.text.clone()) {
+                out.push(entry);
+            }
+        }
+    }
+
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     if let Some(text) = read_history(&home.join(".zsh_history")) {
-        out.extend(parse_zsh_history(&text));
+        push_unique(&mut out, &mut seen, parse_zsh_history(&text));
     }
     if let Some(text) = read_history(&home.join(".bash_history")) {
-        out.extend(parse_bash_history(&text));
+        push_unique(&mut out, &mut seen, parse_bash_history(&text));
     }
     out
 }
@@ -443,6 +456,38 @@ fn meta_text(entry: &HistoryEntry) -> String {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn imports_do_not_repeat_commands_seen_in_both_shells() {
+        let dir = std::env::temp_dir().join(format!(
+            "termust-hist-dedupe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(".zsh_history"),
+            ": 1700000000:0;git status
+: 1700000001:0;cargo test
+",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".bash_history"),
+            "git status
+ls -la
+",
+        )
+        .unwrap();
+        let entries = import_histories(&dir);
+        let mut texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
+        texts.sort_unstable();
+        assert_eq!(texts, vec!["cargo test", "git status", "ls -la"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn imports_read_only_from_both_shells() {

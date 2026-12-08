@@ -283,6 +283,8 @@ pub struct Parsed {
     content: String,
     line_starts: Vec<usize>,
     tree: Tree,
+    /// Markdown: árbol inline separado del árbol de bloques.
+    inline_tree: Option<Tree>,
 }
 
 impl Parsed {
@@ -291,11 +293,17 @@ impl Parsed {
         let mut parser = Parser::new();
         parser.set_language(&grammar).ok()?;
         let tree = parser.parse(content, None)?;
+        let inline_tree = if language == Language::Markdown {
+            markdown_inline_tree(content, &tree)
+        } else {
+            None
+        };
         Some(Self {
             language,
             content: content.to_string(),
             line_starts: compute_line_starts(content),
             tree,
+            inline_tree,
         })
     }
 
@@ -346,11 +354,11 @@ impl Parsed {
         if self.language == Language::Vue {
             self.highlight_vue_injections(start, end, spans);
         }
-        if self.language == Language::Markdown {
+        if let Some(inline_tree) = &self.inline_tree {
             run_query(
                 &tree_sitter_md::INLINE_LANGUAGE.into(),
                 tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
-                &self.tree,
+                inline_tree,
                 &self.content,
                 start,
                 end,
@@ -446,7 +454,7 @@ impl Parsed {
         let Some(grammar) = self.language.grammar() else {
             return Vec::new();
         };
-        let Ok(query) = Query::new(&grammar, source) else {
+        let Some(query) = cached_query(&grammar, source) else {
             return Vec::new();
         };
         let names = query.capture_names();
@@ -480,6 +488,39 @@ impl Parsed {
         items.dedup_by(|a, b| a.name == b.name && a.line == b.line);
         items
     }
+}
+
+/// El árbol de bloques de Markdown deja nodos `inline` sin parsear. Se
+/// recolectan sus rangos y se parsean una sola vez con la gramática inline.
+fn markdown_inline_tree(content: &str, block_tree: &Tree) -> Option<Tree> {
+    let mut ranges = Vec::new();
+    let mut stack = vec![block_tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if matches!(node.kind(), "inline" | "pipe_table_cell")
+            && node.end_byte() > node.start_byte()
+        {
+            ranges.push(tree_sitter::Range {
+                start_byte: node.start_byte(),
+                end_byte: node.end_byte(),
+                start_point: node.start_position(),
+                end_point: node.end_position(),
+            });
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+    ranges.sort_by_key(|range| range.start_byte);
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_md::INLINE_LANGUAGE.into())
+        .ok()?;
+    parser.set_included_ranges(&ranges).ok()?;
+    parser.parse(content, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -766,6 +807,26 @@ mod tests {
                 .iter()
                 .any(|fold| fold.start_line == 1 && fold.end_line >= 3),
             "falta el fold de alpha: {folds:?}"
+        );
+    }
+
+    #[test]
+    fn markdown_with_tables_and_headings_still_parses() {
+        let source = "# Título\n\n| Col | Valor |\n| --- | --- |\n| a | 1 |\n";
+        let parsed = Parsed::new(Language::Markdown, source).expect("markdown");
+        assert!(!parsed.highlight_lines(0, 5).is_empty());
+    }
+
+    #[test]
+    fn markdown_inline_query_highlights_emphasis_delimiters() {
+        let parsed =
+            Parsed::new(Language::Markdown, "Texto **negrita** y *cursiva*.\n").expect("markdown");
+        let spans = parsed.highlight_lines(0, 1);
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.kind == HighlightKind::Punctuation),
+            "faltan spans inline: {spans:?}"
         );
     }
 

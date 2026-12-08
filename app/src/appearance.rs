@@ -202,11 +202,13 @@ impl Appearance {
         }
     }
 
-    fn write_string(&self, key: &str, value: &str) {
+    /// Devuelve `true` si GSettings se hizo cargo del cambio (y por lo tanto
+    /// ya emitirá `changed`); `false` si quedó en memoria y hay que notificar.
+    fn write_string(&self, key: &str, value: &str) -> bool {
         if let Some(settings) = &self.settings {
             if self.has_key(key) {
                 let _ = settings.set_string(key, value);
-                return;
+                return true;
             }
         }
         let mut memory = self.memory.borrow_mut();
@@ -217,6 +219,7 @@ impl Appearance {
             KEY_FONT_FAMILY => memory.font_family = value.to_string(),
             _ => {}
         }
+        false
     }
 
     fn read_int(&self, key: &str) -> i32 {
@@ -229,16 +232,17 @@ impl Appearance {
         }
     }
 
-    fn write_int(&self, key: &str, value: i32) {
+    fn write_int(&self, key: &str, value: i32) -> bool {
         if let Some(settings) = &self.settings {
             if self.has_key(key) {
                 let _ = settings.set_int(key, value);
-                return;
+                return true;
             }
         }
         if key == KEY_OPACITY {
             self.memory.borrow_mut().opacity = value;
         }
+        false
     }
 
     fn read_double(&self, key: &str) -> f64 {
@@ -252,11 +256,11 @@ impl Appearance {
         }
     }
 
-    fn write_double(&self, key: &str, value: f64) {
+    fn write_double(&self, key: &str, value: f64) -> bool {
         if let Some(settings) = &self.settings {
             if self.has_key(key) {
                 let _ = settings.set_double(key, value);
-                return;
+                return true;
             }
         }
         match key {
@@ -264,6 +268,7 @@ impl Appearance {
             KEY_FONT_SIZE => self.memory.borrow_mut().font_size = value,
             _ => {}
         }
+        false
     }
 
     pub fn themes(&self) -> &[Theme] {
@@ -323,18 +328,21 @@ impl Appearance {
     }
 
     pub fn set_theme_id(&self, id: Option<&str>) {
-        self.write_string(KEY_THEME, id.unwrap_or(AUTO_THEME));
-        self.notify();
+        if !self.write_string(KEY_THEME, id.unwrap_or(AUTO_THEME)) {
+            self.notify();
+        }
     }
 
     pub fn set_dark_id(&self, id: &str) {
-        self.write_string(KEY_THEME_DARK, id);
-        self.notify();
+        if !self.write_string(KEY_THEME_DARK, id) {
+            self.notify();
+        }
     }
 
     pub fn set_light_id(&self, id: &str) {
-        self.write_string(KEY_THEME_LIGHT, id);
-        self.notify();
+        if !self.write_string(KEY_THEME_LIGHT, id) {
+            self.notify();
+        }
     }
 
     pub fn opacity(&self) -> i32 {
@@ -342,8 +350,9 @@ impl Appearance {
     }
 
     pub fn set_opacity(&self, percent: i32) {
-        self.write_int(KEY_OPACITY, clamp_opacity(percent));
-        self.notify();
+        if !self.write_int(KEY_OPACITY, clamp_opacity(percent)) {
+            self.notify();
+        }
     }
 
     pub fn font_scale(&self) -> f64 {
@@ -351,8 +360,9 @@ impl Appearance {
     }
 
     pub fn set_font_scale(&self, scale: f64) {
-        self.write_double(KEY_FONT_SCALE, clamp_font_scale(scale));
-        self.notify();
+        if !self.write_double(KEY_FONT_SCALE, clamp_font_scale(scale)) {
+            self.notify();
+        }
     }
 
     /// Aplica `steps` pasos de zoom y devuelve la escala resultante.
@@ -371,8 +381,9 @@ impl Appearance {
     }
 
     pub fn set_font_family(&self, family: &str) {
-        self.write_string(KEY_FONT_FAMILY, family.trim());
-        self.notify();
+        if !self.write_string(KEY_FONT_FAMILY, family.trim()) {
+            self.notify();
+        }
     }
 
     pub fn font_size(&self) -> f64 {
@@ -380,8 +391,9 @@ impl Appearance {
     }
 
     pub fn set_font_size(&self, size: f64) {
-        self.write_double(KEY_FONT_SIZE, clamp_terminal_font_size(size));
-        self.notify();
+        if !self.write_double(KEY_FONT_SIZE, clamp_terminal_font_size(size)) {
+            self.notify();
+        }
     }
 
     /// Fuente del terminal: familia/tamaño elegidos (o los del sistema) con la

@@ -72,9 +72,12 @@ pub fn path_from_info(info: &gio::FileInfo) -> Option<PathBuf> {
 /// atributos de `GFileInfo` y de los targets de acción de GMenu.
 fn encode_path(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
-    let mut out = String::with_capacity(path.as_os_str().as_bytes().len() * 2);
-    for byte in path.as_os_str().as_bytes() {
-        out.push_str(&format!("{byte:02x}"));
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = path.as_os_str().as_bytes();
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
 }
@@ -1056,6 +1059,15 @@ mod tests {
         let info = file_info(&locked);
         assert_eq!(info.file_type(), gio::FileType::Directory);
         assert!(!is_navigable(&info));
+    }
+
+    #[test]
+    fn encode_path_uses_lowercase_hex_and_roundtrips() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(OsString::from_vec(b"/tmp/a b-\xff".to_vec()));
+        assert_eq!(encode_path(&path), "2f746d702f6120622dff");
+        assert_eq!(decode_path(&encode_path(&path)), Some(path));
     }
 
     #[test]
