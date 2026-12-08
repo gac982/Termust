@@ -206,6 +206,20 @@ impl MarkdownPreview {
     }
 
     pub fn render(self: &Rc<Self>, text: &str, base: &Path) {
+        // Los tags de enlaces/listas son por render: si quedan en la tabla,
+        // el siguiente documento falla con un nombre duplicado.
+        let table = self.buffer.tag_table();
+        let mut stale = Vec::new();
+        table.foreach(|tag| {
+            if let Some(name) = tag.name() {
+                if name.starts_with("md-link-") || name.starts_with("md-list-") {
+                    stale.push(tag.clone());
+                }
+            }
+        });
+        for tag in stale {
+            table.remove(&tag);
+        }
         self.buffer.set_text("");
         self.link_urls.borrow_mut().clear();
         self.list_tags.borrow_mut().clear();
@@ -483,23 +497,29 @@ impl MarkdownPreview {
     fn insert_image(self: &Rc<Self>, url: &str, alt: &str, state: &mut State) {
         self.bump(|counts| counts.images += 1);
         let remote = url.starts_with("http://") || url.starts_with("https://");
-        let path = if remote {
-            None
-        } else {
-            let base = self.base_dir.borrow().clone().unwrap_or_default();
-            Some(base.join(url))
-        };
+        let base = self.base_dir.borrow().clone().unwrap_or_default();
+        let path = if remote { None } else { Some(base.join(url)) };
         if let Some(path) = path {
-            if path.is_file() {
-                let picture = gtk::Picture::for_filename(&path);
-                picture.set_can_shrink(true);
-                picture.set_content_fit(gtk::ContentFit::Contain);
-                picture.set_width_request(420);
-                picture.set_margin_top(8);
-                picture.set_margin_bottom(8);
-                self.insert_widget(&picture);
-                self.ensure_newlines(state, 2);
-                return;
+            // No leer fuera del directorio del documento ni imágenes enormes.
+            let inside = std::fs::canonicalize(&base)
+                .ok()
+                .zip(std::fs::canonicalize(&path).ok())
+                .filter(|(base, path)| path.starts_with(base));
+            if let Some((_, path)) = inside {
+                let small = std::fs::metadata(&path)
+                    .map(|meta| meta.is_file() && meta.len() <= 10 * 1024 * 1024)
+                    .unwrap_or(false);
+                if small {
+                    let picture = gtk::Picture::for_filename(&path);
+                    picture.set_can_shrink(true);
+                    picture.set_content_fit(gtk::ContentFit::Contain);
+                    picture.set_width_request(420);
+                    picture.set_margin_top(8);
+                    picture.set_margin_bottom(8);
+                    self.insert_widget(&picture);
+                    self.ensure_newlines(state, 2);
+                    return;
+                }
             }
         }
         let label = gtk::Label::new(Some(if alt.is_empty() { url } else { alt }));

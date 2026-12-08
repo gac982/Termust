@@ -10,6 +10,8 @@ cargo test -p termust-conformance --test repo_hygiene
 echo "== stage 1: fmt + clippy =="
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+# Los hooks de test se compilan aparte (fuera del binario de release).
+cargo clippy -p termust-app --all-targets --features test-hooks -- -D warnings
 
 echo "== stage 2: architecture =="
 cargo test -p termust-conformance --test architecture

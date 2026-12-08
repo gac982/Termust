@@ -982,14 +982,21 @@ fn is_ai_cli(command: &str) -> bool {
 pub fn encode_key(key: gdk::Key, mods: gdk::ModifierType, modes: Modes) -> Option<Vec<u8>> {
     let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
     let alt = mods.contains(gdk::ModifierType::ALT_MASK);
-    let mut out = Vec::new();
-    if alt {
-        out.push(0x1b);
+    let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+    // Parámetro xterm: 1 + shift(1) + alt(2) + ctrl(4).
+    let param = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
+
+    if let Some(seq) = special_with_modifiers(key, param, modes) {
+        return Some(seq);
     }
 
     if ctrl {
         if let Some(ch) = key.to_unicode() {
             let l = ch.to_ascii_lowercase();
+            let mut out = Vec::new();
+            if alt {
+                out.push(0x1b);
+            }
             if l.is_ascii_lowercase() {
                 out.push(l as u8 - b'a' + 1);
                 return Some(out);
@@ -1007,6 +1014,10 @@ pub fn encode_key(key: gdk::Key, mods: gdk::ModifierType, modes: Modes) -> Optio
         }
     }
 
+    let mut out = Vec::new();
+    if alt {
+        out.push(0x1b);
+    }
     let seq = match key {
         gdk::Key::Return => Some(b"\r".to_vec()),
         gdk::Key::BackSpace => Some(vec![0x7f]),
@@ -1015,27 +1026,6 @@ pub fn encode_key(key: gdk::Key, mods: gdk::ModifierType, modes: Modes) -> Optio
         gdk::Key::ISO_Left_Tab => Some(b"\x1b[Z".to_vec()),
         gdk::Key::KP_Enter => Some(b"\r".to_vec()),
         gdk::Key::Escape => Some(vec![0x1b]),
-        gdk::Key::Up => Some(arrow(b'A', modes.app_cursor)),
-        gdk::Key::Down => Some(arrow(b'B', modes.app_cursor)),
-        gdk::Key::Right => Some(arrow(b'C', modes.app_cursor)),
-        gdk::Key::Left => Some(arrow(b'D', modes.app_cursor)),
-        gdk::Key::Home => Some(arrow(b'H', modes.app_cursor)),
-        gdk::Key::End => Some(arrow(b'F', modes.app_cursor)),
-        gdk::Key::Delete => Some(b"\x1b[3~".to_vec()),
-        gdk::Key::Page_Up => Some(b"\x1b[5~".to_vec()),
-        gdk::Key::Page_Down => Some(b"\x1b[6~".to_vec()),
-        gdk::Key::F1 => Some(b"\x1bOP".to_vec()),
-        gdk::Key::F2 => Some(b"\x1bOQ".to_vec()),
-        gdk::Key::F3 => Some(b"\x1bOR".to_vec()),
-        gdk::Key::F4 => Some(b"\x1bOS".to_vec()),
-        gdk::Key::F5 => Some(b"\x1b[15~".to_vec()),
-        gdk::Key::F6 => Some(b"\x1b[17~".to_vec()),
-        gdk::Key::F7 => Some(b"\x1b[18~".to_vec()),
-        gdk::Key::F8 => Some(b"\x1b[19~".to_vec()),
-        gdk::Key::F9 => Some(b"\x1b[20~".to_vec()),
-        gdk::Key::F10 => Some(b"\x1b[21~".to_vec()),
-        gdk::Key::F11 => Some(b"\x1b[23~".to_vec()),
-        gdk::Key::F12 => Some(b"\x1b[24~".to_vec()),
         _ => None,
     };
     if let Some(seq) = seq {
@@ -1043,12 +1033,70 @@ pub fn encode_key(key: gdk::Key, mods: gdk::ModifierType, modes: Modes) -> Optio
         return Some(out);
     }
 
-    if let Some(ch) = key.to_unicode() {
-        if !ctrl {
+    if !ctrl {
+        if let Some(ch) = key.to_unicode() {
             let mut buf = [0u8; 4];
             out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
             return Some(out);
         }
+    }
+    None
+}
+
+/// Flechas, Home/End, Delete/Page y F1–F12 con modificadores xterm.
+fn special_with_modifiers(key: gdk::Key, param: u8, modes: Modes) -> Option<Vec<u8>> {
+    let arrow_key = match key {
+        gdk::Key::Up => Some((b'A', modes.app_cursor)),
+        gdk::Key::Down => Some((b'B', modes.app_cursor)),
+        gdk::Key::Right => Some((b'C', modes.app_cursor)),
+        gdk::Key::Left => Some((b'D', modes.app_cursor)),
+        gdk::Key::Home => Some((b'H', modes.app_cursor)),
+        gdk::Key::End => Some((b'F', modes.app_cursor)),
+        _ => None,
+    };
+    if let Some((final_byte, app)) = arrow_key {
+        if param == 1 {
+            return Some(arrow(final_byte, app));
+        }
+        return Some(format!("\x1b[1;{param}{}", final_byte as char).into_bytes());
+    }
+    let tilde = match key {
+        gdk::Key::Delete => Some(3u16),
+        gdk::Key::Page_Up => Some(5),
+        gdk::Key::Page_Down => Some(6),
+        gdk::Key::F5 => Some(15),
+        gdk::Key::F6 => Some(17),
+        gdk::Key::F7 => Some(18),
+        gdk::Key::F8 => Some(19),
+        gdk::Key::F9 => Some(20),
+        gdk::Key::F10 => Some(21),
+        gdk::Key::F11 => Some(23),
+        gdk::Key::F12 => Some(24),
+        _ => None,
+    };
+    if let Some(code) = tilde {
+        return Some(
+            if param == 1 {
+                format!("\x1b[{code}~")
+            } else {
+                format!("\x1b[{code};{param}~")
+            }
+            .into_bytes(),
+        );
+    }
+    let f = match key {
+        gdk::Key::F1 => Some(b'P'),
+        gdk::Key::F2 => Some(b'Q'),
+        gdk::Key::F3 => Some(b'R'),
+        gdk::Key::F4 => Some(b'S'),
+        _ => None,
+    };
+    if let Some(final_byte) = f {
+        return Some(if param == 1 {
+            vec![0x1b, b'O', final_byte]
+        } else {
+            format!("\x1b[1;{param}{}", final_byte as char).into_bytes()
+        });
     }
     None
 }
@@ -1225,6 +1273,33 @@ mod tests {
         assert_eq!(
             encode_key(gdk::Key::KP_Tab, none, Modes::default()),
             Some(b"\t".to_vec())
+        );
+        let ctrl = gdk::ModifierType::CONTROL_MASK;
+        let ctrl_shift = ctrl | gdk::ModifierType::SHIFT_MASK;
+        let alt = gdk::ModifierType::ALT_MASK;
+        assert_eq!(
+            encode_key(gdk::Key::Left, ctrl, Modes::default()),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            encode_key(gdk::Key::Left, ctrl_shift, Modes::default()),
+            Some(b"\x1b[1;6D".to_vec())
+        );
+        assert_eq!(
+            encode_key(gdk::Key::Home, alt, Modes::default()),
+            Some(b"\x1b[1;3H".to_vec())
+        );
+        assert_eq!(
+            encode_key(gdk::Key::Delete, ctrl, Modes::default()),
+            Some(b"\x1b[3;5~".to_vec())
+        );
+        assert_eq!(
+            encode_key(gdk::Key::F5, ctrl, Modes::default()),
+            Some(b"\x1b[15;5~".to_vec())
+        );
+        assert_eq!(
+            encode_key(gdk::Key::F2, ctrl, Modes::default()),
+            Some(b"\x1b[1;5Q".to_vec())
         );
         assert_eq!(
             encode_key(

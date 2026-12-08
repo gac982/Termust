@@ -548,8 +548,12 @@ pub fn build_host_command_env(
             command.arg(arg);
         }
         if let Some(cwd) = cwd {
-            command.arg(format!("--directory={}", cwd.display()));
+            let mut arg = OsString::from("--directory=");
+            arg.push(cwd.as_os_str());
+            command.arg(arg);
         }
+        // Separador: el programa del host no puede interpretarse como opción.
+        command.arg("--");
         command.arg(program);
         command.args(args);
         command
@@ -722,6 +726,7 @@ mod host_command_tests {
             vec![
                 OsString::from("--host"),
                 OsString::from("--directory=/tmp/repo"),
+                OsString::from("--"),
                 OsString::from("git"),
                 OsString::from("status"),
                 OsString::from("--short"),

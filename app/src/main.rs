@@ -1,3 +1,7 @@
+// Los accesores `*_for_test` solo los usan los hooks; en release quedan sin
+// llamadas a propósito.
+#![cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+
 mod appearance;
 mod backup;
 mod diff_render;
@@ -11,6 +15,7 @@ mod i18n;
 mod markdown;
 mod preferences;
 mod remotes;
+#[cfg(feature = "test-hooks")]
 mod screenshot;
 mod shortcuts;
 mod tab_sidebar;
@@ -33,10 +38,14 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tab_sidebar::TabSidebar;
 use tabs::TabManager;
-use termust_agents::{AgentCatalog, AgentState, AgentStatus};
+#[cfg(feature = "test-hooks")]
+use termust_agents::AgentState;
+use termust_agents::{AgentCatalog, AgentStatus};
 use termust_core::history::{HistoryEntry, HistoryIndex, HistorySource};
 use termust_core::keymap::{Action, Focus, Key as CoreKey, KeyEvent, Mods};
-use termust_core::tabs::{Direction, Preset, SplitOrientation};
+#[cfg(feature = "test-hooks")]
+use termust_core::tabs::Direction;
+use termust_core::tabs::{Preset, SplitOrientation};
 use termust_pty_unix::UnixPtySpawner;
 use viewer::{Viewer, ViewerColors};
 
@@ -51,6 +60,9 @@ fn main() -> glib::ExitCode {
         println!("termust {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
     }
+
+    // Antes de Application/GLib: setlocale y LANGUAGE no son thread-safe.
+    i18n::init();
 
     let app = Application::builder()
         .application_id(termust_core::APP_ID)
@@ -85,7 +97,7 @@ fn main() -> glib::ExitCode {
 }
 
 fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
-    i18n::init();
+    #[cfg(feature = "test-hooks")]
     let started = std::time::Instant::now();
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -109,18 +121,18 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
     ]
     .iter()
     .any(|key| std::env::var_os(key).is_some());
-    if fresh_hooks && std::env::var_os("TERMUST_SESSION_PATH").is_none() {
-        let path =
-            std::env::temp_dir().join(format!("termust-hook-session-{}.json", std::process::id()));
-        std::env::set_var("TERMUST_SESSION_PATH", path);
-    }
+    let session_path = if fresh_hooks && std::env::var_os("TERMUST_SESSION_PATH").is_none() {
+        std::env::temp_dir().join(format!("termust-hook-session-{}.json", std::process::id()))
+    } else {
+        termust_store::session_path()
+    };
     let restore_enabled = !no_restore
         && !dev_tabs
         && !seed
         && !fresh_hooks
         && (verify || corrupt_test || restore_preference());
     let load = if restore_enabled {
-        termust_store::load(&termust_store::session_path())
+        termust_store::load(&session_path)
     } else {
         termust_store::LoadResult::Missing
     };
@@ -284,6 +296,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
     manager.borrow().refresh_appearance();
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_STARTUP_TEST").is_some() {
         eprintln!(
             "termust-startup: pestaña activa adjunta en {} ms",
@@ -319,6 +332,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
             break;
         }
     }
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_STARTUP9_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -716,8 +730,12 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         {
             let index = history_index.clone();
             let toast = toast_overlay.clone();
+            let store = history_store.clone();
             clear_history.connect_activate(move |_, _| {
                 index.borrow_mut().clear();
+                if let Some(path) = store.as_deref() {
+                    let _ = termust_store::rewrite_history(path, &[]);
+                }
                 toast.add_toast(libadwaita::Toast::new(&i18n::tr("Command history cleared")));
             });
         }
@@ -937,12 +955,26 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                     return glib::Propagation::Stop;
                 }
             }
-            let Some(action) = keymap
-                .borrow()
-                .resolve(KeyEvent::new(key, mods), Focus::Terminal)
-            else {
+            let focus = manager
+                .try_borrow()
+                .ok()
+                .and_then(|manager| manager.active_view().map(|view| view.widget().has_focus()))
+                .map(|focused| {
+                    if focused {
+                        Focus::Terminal
+                    } else {
+                        Focus::Chrome
+                    }
+                })
+                .unwrap_or(Focus::Chrome);
+            let Some(action) = keymap.borrow().resolve(KeyEvent::new(key, mods), focus) else {
                 return glib::Propagation::Proceed;
             };
+
+            if action == Action::Fullscreen {
+                key_window.set_fullscreened(!key_window.is_fullscreen());
+                return glib::Propagation::Stop;
+            }
 
             if action == Action::Copy {
                 if let Some(view) = manager.borrow().active_view() {
@@ -1044,6 +1076,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         window.add_controller(key);
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_CLOSE_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1152,6 +1185,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_PANES_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1202,6 +1236,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_CWD_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1285,6 +1320,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_CLOSE_CONFIRM_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1363,6 +1399,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_HISTORY_TEST").is_some() {
         history_index.borrow_mut().insert(HistoryEntry::new(
             "echo HISTORY_OK",
@@ -1417,6 +1454,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_HISTORY_READY_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1459,6 +1497,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_HISTORY_PENDING_TEST").is_some() {
         let manager = manager.clone();
         let history = history.clone();
@@ -1515,6 +1554,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_PASTE_IMAGE_TEST").is_some() {
         // PNG 1x1 rojo: simula una captura de GNOME en el portapapeles.
         const PNG: &[u8] = &[
@@ -1583,6 +1623,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_NEWLINE_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1627,6 +1668,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_TAB_TITLE_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1680,6 +1722,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_HISTORY_CAPTURE_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -1706,6 +1749,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_THEME_TEST").is_some() {
         let appearance = appearance.clone();
         let manager = manager.clone();
@@ -1842,6 +1886,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_OPACITY_COST_TEST").is_some() {
         let appearance = appearance.clone();
         let manager = manager.clone();
@@ -1899,6 +1944,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_PREFS_TEST").is_some() {
         let preferences = preferences.clone();
         let window = window.clone();
@@ -1984,6 +2030,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_FILES_TEST").is_some() {
         let manager = manager.clone();
         let file_panel = file_panel.clone();
@@ -2080,7 +2127,8 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
             file_panel.set_root(&root.join("vacia"));
             check(
                 "carpeta vacía muestra estado",
-                file_panel.is_showing_status() && file_panel.status_title() == "Carpeta vacía",
+                file_panel.is_showing_status()
+                    && file_panel.status_title() == i18n::tr("Empty folder"),
             );
 
             file_panel.set_root(&root.join("big"));
@@ -2202,6 +2250,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_VERTICAL_TABS_TEST").is_some() {
         let manager = manager.clone();
         let window = window.clone();
@@ -2313,6 +2362,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_VIEWER_TEST").is_some() {
         let viewer = viewer.clone();
         let file_panel = file_panel.clone();
@@ -2449,6 +2499,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_FILECOLUMN_TEST").is_some() {
         let natural_narrow = std::env::var("TERMUST_FILECOLUMN_TEST")
             .map(|mode| mode == "narrow")
@@ -2581,6 +2632,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_SCREENSHOT_TEST").is_some() {
         let window = window.clone();
         let manager = manager.clone();
@@ -2713,6 +2765,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_MARKDOWN_TEST").is_some() {
         let viewer = viewer.clone();
         let app = app.clone();
@@ -2798,6 +2851,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_RESIZE_TEST").is_some() {
         let manager = manager.clone();
         let viewer = viewer.clone();
@@ -2855,6 +2909,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_DIFFVIEW_TEST").is_some() {
         let app = app.clone();
         glib::timeout_add_local_once(Duration::from_millis(600), move || {
@@ -2927,6 +2982,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_GIT_TEST").is_some() {
         let git_panel = git_panel.clone();
         let app = app.clone();
@@ -3041,6 +3097,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_GIT_REMOTE_TEST").is_some() {
         let git_panel = git_panel.clone();
         let app = app.clone();
@@ -3128,6 +3185,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_VAULT_TEST").is_some() {
         let mut failed = false;
         let mut check = |label: &str, ok: bool| {
@@ -3177,6 +3235,7 @@ fn main() {}
         return window;
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_AGENT_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3280,6 +3339,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_PERF_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3332,6 +3392,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_ENGINE_BENCH").is_some() {
         use termust_core::terminal::{Size, TerminalEngine};
         use termust_text_render::{PaintOpts, TextRenderer};
@@ -3394,6 +3455,7 @@ fn main() {}
         app.quit();
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_FLOOD_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3426,6 +3488,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_HISTORY_BENCH").is_some() {
         use termust_core::history::{HistoryEntry, HistoryIndex, HistorySource};
         let app = app.clone();
@@ -3458,6 +3521,7 @@ fn main() {}
         app.quit();
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_I18N_TEST").is_some() {
         eprintln!(
             "termust-i18n-test: preferencias={:?} panel={:?}",
@@ -3468,6 +3532,7 @@ fn main() {}
         return window;
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_HIG_TEST").is_some() {
         let window = window.clone();
         let overview_button = overview_button.clone();
@@ -3501,6 +3566,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_POINTER_TEST").is_some() {
         let window = window.clone();
         let files_button = files_button.clone();
@@ -3605,6 +3671,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_EXIT_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3623,7 +3690,6 @@ fn main() {}
     let read_only =
         no_restore || testing || std::env::var_os("TERMUST_SESSION_NO_RESTORE_TEST").is_some();
     if !read_only {
-        let session_path = termust_store::session_path();
         let saver = SessionSaver::start(session_path.clone());
         let last: Rc<RefCell<Option<termust_store::SessionSnapshot>>> = Rc::new(RefCell::new(None));
         {
@@ -3663,6 +3729,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_SESSION_SEED").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3685,7 +3752,7 @@ fn main() {}
                 let app3 = app2.clone();
                 glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                     let snapshot = manager3.borrow().snapshot();
-                    let path = termust_store::session_path();
+                    let path = session_path.clone();
                     match termust_store::save_snapshot(&path, &snapshot) {
                         Ok(()) => eprintln!("termust-session-seed: ok"),
                         Err(e) => eprintln!("termust-session-seed: FAIL {e}"),
@@ -3696,6 +3763,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_SESSION_VERIFY").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3725,6 +3793,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_SESSION_CORRUPT_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3744,6 +3813,7 @@ fn main() {}
         });
     }
 
+    #[cfg(feature = "test-hooks")]
     if std::env::var_os("TERMUST_SESSION_NO_RESTORE_TEST").is_some() {
         let manager = manager.clone();
         let app = app.clone();
@@ -3779,6 +3849,7 @@ fn main() {}
         window.maximize();
     }
 
+    #[cfg(feature = "test-hooks")]
     if let Some(mode) = std::env::var_os("TERMUST_WORKAREA_TEST") {
         let restore = mode.to_string_lossy() == "restore";
         let window = window.clone();
@@ -3977,6 +4048,7 @@ fn open_history(
     history.open_for(&anchor, insert, panes);
 }
 
+#[cfg(feature = "test-hooks")]
 fn rss_kb() -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -3989,6 +4061,7 @@ fn rss_kb() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(feature = "test-hooks")]
 fn file_hash(path: &std::path::Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let bytes = std::fs::read(path).unwrap_or_default();
@@ -4021,6 +4094,7 @@ fn update_agent_bar(
     dot.set_css_classes(&["termust-agent-dot", agent.state.css_class()]);
 }
 
+#[cfg(feature = "test-hooks")]
 fn pss_kb() -> u64 {
     let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
         return 0;
@@ -4033,12 +4107,14 @@ fn pss_kb() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(feature = "test-hooks")]
 fn cpu_percent_between(before: u64, elapsed: std::time::Duration) -> f64 {
     let seconds = elapsed.as_secs_f64().max(0.001);
     let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
     (process_cpu_ticks().saturating_sub(before) as f64 / ticks_per_second) / seconds * 100.0
 }
 
+#[cfg(feature = "test-hooks")]
 fn process_cpu_ticks() -> u64 {
     let Ok(text) = std::fs::read_to_string("/proc/self/stat") else {
         return 0;

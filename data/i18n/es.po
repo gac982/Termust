@@ -836,11 +836,17 @@ msgstr "Restablecer predeterminado"
 msgid "That shortcut is already used by \"{action}\""
 msgstr "Ese atajo ya lo usa «{action}»"
 
-msgid "Use Ctrl, Alt or a function key"
-msgstr "Usa Ctrl, Alt o una tecla de función"
+msgid "Use Ctrl or a function key"
+msgstr "Usa Ctrl o una tecla de función"
 
 msgid "Copy"
 msgstr "Copiar"
 
 msgid "Paste"
 msgstr "Pegar"
+
+msgid "Could not read the vault key from the keyring; not regenerating it"
+msgstr "No se pudo leer la clave del vault desde el keyring; no se regenera"
+
+msgid "Could not store the new vault key in the keyring"
+msgstr "No se pudo guardar la nueva clave del vault en el keyring"

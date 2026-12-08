@@ -1251,7 +1251,7 @@ impl TabManager {
         let new_active = self.model.borrow_mut().close(tab_id);
         if self.entries.is_empty() {
             if let Some(id) = new_active {
-                if self.attach_tab(id).is_ok() {
+                if self.create_entry(id, HashMap::new()).is_ok() && self.attach_tab(id).is_ok() {
                     if let Some(page) = self
                         .entries
                         .iter()

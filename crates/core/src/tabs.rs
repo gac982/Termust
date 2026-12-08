@@ -987,7 +987,7 @@ mod tests {
         m.activate(b);
         assert!(m.move_tab(2, 0));
         assert_eq!(m.active_id(), b);
-        assert_eq!(m.tabs()[0].id, m.tabs()[0].id);
+        assert_eq!(m.tabs()[0].id, _c);
     }
 
     #[test]

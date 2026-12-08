@@ -6,11 +6,17 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+# Hooks TERMUST_*_TEST: solo se compilan con `--features test-hooks`.
+test-hooks = []
+
 [[bin]]
 name = "termust"
 path = "src/main.rs"
 
 [dependencies]
+zeroize.workspace = true
 termust-ui.workspace = true
 termust-core.workspace = true
 termust-render-cairo.workspace = true

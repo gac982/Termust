@@ -177,6 +177,12 @@ impl FilePanel {
                 .unwrap_or(true);
             let show_hidden = settings
                 .as_ref()
+                .filter(|settings| {
+                    settings
+                        .settings_schema()
+                        .map(|schema| schema.has_key("files-show-hidden"))
+                        .unwrap_or(false)
+                })
                 .map(|settings| settings.boolean("files-show-hidden"))
                 .unwrap_or(false);
             let follow = Rc::new(Cell::new(follow));

@@ -4,6 +4,7 @@
 //! sobrevivir a cambios de app ID, reinstalaciones y `--delete-data`.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,15 +38,32 @@ pub fn backup_state(home: &Path) {
     if fs::create_dir_all(&dest).is_err() {
         return;
     }
+    set_mode(&root, 0o700);
+    set_mode(&dest, 0o700);
 
     if keyfile.exists() {
-        let _ = fs::copy(&keyfile, dest.join("settings.keyfile"));
+        let target = dest.join("settings.keyfile");
+        let _ = fs::copy(&keyfile, &target);
+        set_mode(&target, 0o600);
     }
     if session.exists() {
-        let _ = fs::copy(&session, dest.join("session.json"));
+        let target = dest.join("session.json");
+        let _ = fs::copy(&session, &target);
+        set_mode(&target, 0o600);
     }
     if vault.exists() {
-        let _ = fs::copy(&vault, dest.join("vault.sqlite"));
+        let target = dest.join("vault.sqlite");
+        let _ = fs::copy(&vault, &target);
+        set_mode(&target, 0o600);
+        // Copiar también WAL/SHM para que el backup sea consistente.
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = vault.with_file_name(format!("vault.sqlite{suffix}"));
+            if sidecar.exists() {
+                let target = dest.join(format!("vault.sqlite{suffix}"));
+                let _ = fs::copy(&sidecar, &target);
+                set_mode(&target, 0o600);
+            }
+        }
     }
     if themes.is_dir() {
         copy_dir(&themes, &dest.join("themes"));
@@ -54,11 +72,16 @@ pub fn backup_state(home: &Path) {
     prune(&root);
 }
 
+fn set_mode(path: &Path, mode: u32) {
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     let Ok(entries) = fs::read_dir(from) else {
         return;
     };
     let _ = fs::create_dir_all(to);
+    set_mode(to, 0o700);
     for entry in entries.flatten() {
         let path = entry.path();
         let target = to.join(entry.file_name());
@@ -66,6 +89,7 @@ fn copy_dir(from: &Path, to: &Path) {
             copy_dir(&path, &target);
         } else {
             let _ = fs::copy(&path, &target);
+            set_mode(&target, 0o600);
         }
     }
 }
@@ -74,14 +98,21 @@ fn prune(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let mut dirs: Vec<PathBuf> = entries
+    // Ordenar por fecha, no por nombre: "1.10.0" < "1.6.1" lexicográficamente.
+    let mut dirs: Vec<(SystemTime, PathBuf)> = entries
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
         .collect();
-    dirs.sort();
+    dirs.sort_by_key(|(modified, _)| *modified);
     while dirs.len() > KEEP {
-        let oldest = dirs.remove(0);
+        let (_, oldest) = dirs.remove(0);
         let _ = fs::remove_dir_all(oldest);
     }
 }
@@ -106,6 +137,14 @@ mod tests {
         let dst = root.join("dst");
         copy_dir(&src, &dst);
         assert!(dst.join("themes/theme.toml").exists());
+        let file_mode = fs::metadata(dst.join("themes/theme.toml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        let dir_mode = fs::metadata(&dst).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
 
         let backups = root.join("backups");
         for index in 0..(KEEP + 2) {

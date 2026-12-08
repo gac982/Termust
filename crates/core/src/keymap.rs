@@ -293,10 +293,8 @@ impl KeyMap {
         if chord.key == Key::Escape {
             return Err(KeyMapError::Reserved);
         }
-        // Super queda para el escritorio; Alt solo tampoco se usa.
-        if chord.mods.logo
-            || (!chord.mods.ctrl && !chord.mods.alt && !matches!(chord.key, Key::F(_)))
-        {
+        // Super y Alt solo quedan para el escritorio (Alt+B/F en shells/TUIs).
+        if chord.mods.logo || (!chord.mods.ctrl && !matches!(chord.key, Key::F(_))) {
             // Shift+Enter es la excepción: inserta un salto de línea.
             if !(chord.mods.shift && chord.key == Key::Enter) {
                 return Err(KeyMapError::TooPlain);
@@ -680,6 +678,19 @@ mod tests {
         let mut map = KeyMap::new();
         assert_eq!(
             map.set(Action::Copy, KeyEvent::new(Key::Char('x'), Mods::none())),
+            Err(KeyMapError::TooPlain)
+        );
+        assert_eq!(
+            map.set(
+                Action::Copy,
+                KeyEvent::new(
+                    Key::Char('x'),
+                    Mods {
+                        alt: true,
+                        ..Mods::default()
+                    }
+                )
+            ),
             Err(KeyMapError::TooPlain)
         );
         assert_eq!(

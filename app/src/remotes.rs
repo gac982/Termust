@@ -34,12 +34,21 @@ pub fn master_key() -> Result<MasterKey, String> {
         &["lookup", "service", "termust", "account", "vault-master"],
         None,
     )?;
-    let value = String::from_utf8_lossy(&lookup.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&lookup.stderr);
+    // `secret-tool` sale con 1 y sin stderr cuando no hay clave. Cualquier
+    // otro fallo (keyring bloqueado, sin D-Bus) NO debe regenerar la clave:
+    // eso dejaría el vault existente ilegible.
+    if !lookup.status.success() && (lookup.status.code() != Some(1) || !stderr.trim().is_empty()) {
+        return Err(i18n::tr(
+            "Could not read the vault key from the keyring; not regenerating it",
+        ));
+    }
+    let value = zeroize::Zeroizing::new(String::from_utf8_lossy(&lookup.stdout).trim().to_string());
     if value.len() == 64 {
         return MasterKey::from_hex(&value).map_err(|error| error.to_string());
     }
     let key = MasterKey::generate().map_err(|error| error.to_string())?;
-    secret_tool(
+    let stored = secret_tool(
         &[
             "store",
             "--label=Termust vault master",
@@ -50,6 +59,9 @@ pub fn master_key() -> Result<MasterKey, String> {
         ],
         Some(key.to_hex().as_bytes()),
     )?;
+    if !stored.status.success() {
+        return Err(i18n::tr("Could not store the new vault key in the keyring"));
+    }
     Ok(key)
 }
 

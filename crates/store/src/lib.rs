@@ -181,6 +181,31 @@ pub struct HistoryRecord {
 /// Lee el historial persistido; ignora líneas corruptas (una escritura a
 /// medias no debe tirar todo el archivo).
 pub fn load_history(path: &Path) -> Vec<HistoryRecord> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Vec::new();
+    };
+    if meta.len() > MAX_HISTORY_FILE_BYTES * 2 {
+        // Historial enorme: leer solo la cola y descartar la línea parcial.
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(_) => return Vec::new(),
+        };
+        let start = meta.len().saturating_sub(MAX_HISTORY_FILE_BYTES);
+        if std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start)).is_err() {
+            return Vec::new();
+        }
+        let mut buf = Vec::new();
+        if std::io::Read::read_to_end(&mut file, &mut buf).is_err() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let text = text.find('\n').map(|pos| &text[pos + 1..]).unwrap_or("");
+        return text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<HistoryRecord>(line).ok())
+            .filter(|record| !record.text.trim().is_empty())
+            .collect();
+    }
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -217,15 +242,24 @@ pub fn rewrite_history(path: &Path, records: &[HistoryRecord]) -> io::Result<()>
     fs::create_dir_all(parent)?;
     let tmp = tmp_path(path);
     {
-        let mut file = File::create(&tmp)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
         for record in records {
             let line = serde_json::to_string(record).map_err(io::Error::other)?;
             file.write_all(line.as_bytes())?;
             file.write_all(b"\n")?;
         }
         file.flush()?;
+        file.sync_all()?;
     }
-    fs::rename(&tmp, path)
+    fs::rename(&tmp, path)?;
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 fn state_base() -> PathBuf {

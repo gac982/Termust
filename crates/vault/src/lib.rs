@@ -54,12 +54,12 @@ impl MasterKey {
         Ok(Self(bytes))
     }
 
-    pub fn to_hex(&self) -> String {
+    pub fn to_hex(&self) -> zeroize::Zeroizing<String> {
         let mut out = String::with_capacity(KEY_LEN * 2);
         for byte in self.0 {
             out.push_str(&format!("{byte:02x}"));
         }
-        out
+        zeroize::Zeroizing::new(out)
     }
 
     pub fn from_hex(value: &str) -> Result<Self, VaultError> {

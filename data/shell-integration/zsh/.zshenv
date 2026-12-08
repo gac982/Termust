@@ -8,4 +8,6 @@ export ZDOTDIR="$TERMUST_ORIGINAL_ZDOTDIR"
 if [ -f "$ZDOTDIR/.zshenv" ]; then
     . "$ZDOTDIR/.zshenv"
 fi
+# El .zshenv del usuario puede cambiar ZDOTDIR (p. ej. ~/.config/zsh).
+export TERMUST_ORIGINAL_ZDOTDIR="${ZDOTDIR:-$HOME}"
 export ZDOTDIR="$TERMUST_SHIM_ZDOTDIR"

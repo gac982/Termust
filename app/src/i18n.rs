@@ -1,10 +1,8 @@
 //! Resolución del idioma de la app y re-export de las traducciones.
 
 use gtk4 as gtk;
-use gtk4::gio::prelude::SettingsExt;
 
-#[allow(unused_imports)]
-pub use termust_i18n::{ntr, tr, tr_args};
+pub use termust_i18n::{tr, tr_args};
 
 /// Inicializa gettext. Precedencia: `TERMUST_LANG` > GSettings `language` >
 /// locale del sistema.
@@ -18,14 +16,19 @@ pub fn init() {
     termust_i18n::init(locale.as_deref());
 }
 
+/// Lee la clave `language` del keyfile de GSettings directamente: `init()`
+/// corre antes de que GLib arranque hilos, y `gio::Settings` podría hacerlo.
 fn stored_language() -> Option<String> {
-    let source = gtk::gio::SettingsSchemaSource::default()?;
-    let schema = source.lookup(termust_core::APP_ID, true)?;
-    if !schema.has_key("language") {
-        return None;
-    }
-    let settings = gtk::gio::Settings::new(termust_core::APP_ID);
-    Some(settings.string("language").to_string())
+    let path = gtk::glib::user_config_dir().join("glib-2.0/settings/keyfile");
+    let keyfile = gtk::glib::KeyFile::new();
+    keyfile
+        .load_from_file(&path, gtk::glib::KeyFileFlags::NONE)
+        .ok()?;
+    // GSettings usa el path del esquema como grupo (sin la barra inicial).
+    keyfile
+        .string("/io/github/termust/Termust", "language")
+        .ok()
+        .map(|value| value.to_string())
 }
 
 pub(crate) fn locale_for_setting(value: &str) -> Option<&'static str> {

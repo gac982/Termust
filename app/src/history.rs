@@ -14,12 +14,35 @@ use termust_core::history::{
 use termust_core::tabs::PaneId;
 
 /// Lee los historiales de los shells en modo solo-lectura.
+const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Lee el historial aunque tenga bytes no-UTF-8 (zsh "metafied") y acota el
+/// tamaño: si supera el límite, toma la cola y descarta la primera línea
+/// parcial.
+fn read_history(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut tail = Vec::new();
+    if len > MAX_IMPORT_BYTES {
+        file.seek(SeekFrom::Start(len - MAX_IMPORT_BYTES)).ok()?;
+    }
+    file.read_to_end(&mut tail).ok()?;
+    let mut text = String::from_utf8_lossy(&tail).into_owned();
+    if len > MAX_IMPORT_BYTES {
+        if let Some(newline) = text.find('\n') {
+            text.drain(..=newline);
+        }
+    }
+    Some(text)
+}
+
 pub fn import_histories(home: &Path) -> Vec<HistoryEntry> {
     let mut out = Vec::new();
-    if let Ok(text) = std::fs::read_to_string(home.join(".zsh_history")) {
+    if let Some(text) = read_history(&home.join(".zsh_history")) {
         out.extend(parse_zsh_history(&text));
     }
-    if let Ok(text) = std::fs::read_to_string(home.join(".bash_history")) {
+    if let Some(text) = read_history(&home.join(".bash_history")) {
         out.extend(parse_bash_history(&text));
     }
     out

@@ -601,12 +601,34 @@ fn close_entry(
     kill: bool,
     known: Option<Option<i32>>,
 ) {
-    let Some(entry) = entries.remove(&token) else {
+    let Some(mut entry) = entries.remove(&token) else {
         return;
     };
     let fd = entry.file.as_raw_fd();
     let mut source = SourceFd(&fd);
     let _ = poll.registry().deregister(&mut source);
+    // Drenar la salida que quedó en el buffer del PTY antes de cerrar el fd:
+    // si se cierra primero, el consumidor pierde las últimas líneas.
+    let mut buf = [0u8; READ_BUF];
+    loop {
+        match entry.file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let chunk = buf[..n].to_vec();
+                if entry.tx.try_send(PtyEvent::Output(chunk.clone())).is_err() {
+                    entry.pending_bytes += chunk.len();
+                    entry.pending_out.push_back(chunk);
+                }
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                break;
+            }
+            Err(_) => break,
+        }
+    }
     match known {
         Some(code) => {
             let _ = entry.tx.send(PtyEvent::Exited(code));

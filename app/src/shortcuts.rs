@@ -66,9 +66,14 @@ pub fn action_title(action: Action) -> String {
 /// `None` cuando el esquema no está instalado (por ejemplo al correr el
 /// binario de desarrollo sin GSETTINGS_SCHEMA_DIR).
 fn settings() -> Option<gio::Settings> {
-    gio::SettingsSchemaSource::default()
+    let settings = gio::SettingsSchemaSource::default()
         .and_then(|source| source.lookup(termust_core::APP_ID, true))
-        .map(|_| gio::Settings::new(termust_core::APP_ID))
+        .map(|_| gio::Settings::new(termust_core::APP_ID))?;
+    let has_key = settings
+        .settings_schema()
+        .map(|schema| schema.has_key("shortcuts"))
+        .unwrap_or(false);
+    has_key.then_some(settings)
 }
 
 pub fn load() -> KeyMap {
@@ -93,7 +98,7 @@ pub fn save(map: &KeyMap) {
 
 fn error_text(error: KeyMapError) -> String {
     match error {
-        KeyMapError::TooPlain => i18n::tr("Use Ctrl, Alt or a function key"),
+        KeyMapError::TooPlain => i18n::tr("Use Ctrl or a function key"),
         KeyMapError::Reserved => i18n::tr("Escape can't be used as a shortcut"),
         KeyMapError::Conflict(other) => i18n::tr_args(
             "That shortcut is already used by \"{action}\"",

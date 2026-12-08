@@ -232,6 +232,7 @@ fn validate_host(host: &str) -> Result<String, RemoteError> {
         None => (host, None),
     };
     if name.is_empty()
+        || name.starts_with('-')
         || !name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')
@@ -264,7 +265,7 @@ pub fn validate_refspec(refspec: &str) -> Result<(), RemoteError> {
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
         || refspec.contains("..")
-        || refspec == ":"
+        || refspec.starts_with(':')
         || refspec
             .chars()
             .any(|ch| matches!(ch, '~' | '^' | '?' | '*' | '[' | '\\'))
@@ -494,10 +495,16 @@ mod tests {
             "a b",
             "a\n",
             ":",
+            ":main",
             "-x",
         ] {
             assert!(validate_refspec(spec).is_err(), "refspec {spec}");
         }
+        for host in ["-bad", "-oProxyCommand=x", "user@host", "host/path", ""] {
+            assert!(validate_host(host).is_err(), "host {host}");
+        }
+        assert!(validate_host("github.com").is_ok());
+        assert!(validate_host("example.com:22").is_ok());
     }
 
     #[test]
