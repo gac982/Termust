@@ -35,7 +35,10 @@ pub fn backup_state(home: &Path) {
         .join("termust")
         .join("backups");
     let dest = root.join(format!("{}-{stamp}", env!("CARGO_PKG_VERSION")));
-    if fs::create_dir_all(&dest).is_err() {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    if builder.create(&dest).is_err() {
         return;
     }
     set_mode(&root, 0o700);
@@ -52,6 +55,7 @@ pub fn backup_state(home: &Path) {
         set_mode(&target, 0o600);
     }
     if vault.exists() {
+        checkpoint_vault(&vault);
         let target = dest.join("vault.sqlite");
         let _ = fs::copy(&vault, &target);
         set_mode(&target, 0o600);
@@ -70,6 +74,13 @@ pub fn backup_state(home: &Path) {
     }
 
     prune(&root);
+}
+
+fn checkpoint_vault(path: &Path) {
+    // Copiar el WAL sin checkpoint puede dejar un snapshot incoherente.
+    if let Ok(connection) = rusqlite::Connection::open(path) {
+        let _ = connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -120,6 +131,33 @@ fn prune(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_truncates_the_vault_wal() {
+        let root = std::env::temp_dir().join(format!(
+            "termust-backup-wal-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let db = root.join("vault.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE t (x INTEGER);
+                 INSERT INTO t VALUES (1);",
+            )
+            .unwrap();
+        }
+        checkpoint_vault(&db);
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        assert!(!wal.exists() || fs::metadata(&wal).unwrap().len() == 0);
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn copy_and_prune() {

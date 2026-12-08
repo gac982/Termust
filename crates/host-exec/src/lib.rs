@@ -129,13 +129,15 @@ fn materialize_host_pty() -> Result<Option<HostPty>, HostError> {
     let bytes = fs::read(source).map_err(|e| HostError::Io(e.to_string()))?;
     let hash = fnv1a(&bytes);
     let base = state_base()?;
-    let dir = base.join("termust/host-pty").join(format!("{hash:016x}"));
+    let root = base.join("termust/host-pty");
+    private_dir(&root)?;
+    let dir = root.join(format!("{hash:016x}"));
     let marker = dir.join(".ready");
 
     if !marker.exists() {
         let tmp = dir.with_file_name(format!(".tmp-{}-{}", std::process::id(), hash));
         let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).map_err(|e| HostError::Io(e.to_string()))?;
+        private_dir(&tmp)?;
         copy_exec(source, &tmp.join("termust-host-pty"))?;
 
         let deps = helper_deps(source);
@@ -182,6 +184,12 @@ fn materialize_host_pty() -> Result<Option<HostPty>, HostError> {
         return Ok(None);
     }
     Ok(Some(bundle))
+}
+
+fn private_dir(path: &Path) -> Result<(), HostError> {
+    fs::create_dir_all(path).map_err(|e| HostError::Io(e.to_string()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .map_err(|e| HostError::Io(e.to_string()))
 }
 
 fn copy_exec(from: &Path, to: &Path) -> Result<(), HostError> {
@@ -267,11 +275,8 @@ pub fn materialize_in(root: &Path) -> Result<ShellIntegration, HostError> {
         return Ok(ShellIntegration { bash_rc, zsh_dir });
     }
 
-    fs::create_dir_all(&zsh_dir).map_err(|e| HostError::Io(e.to_string()))?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
-        .map_err(|e| HostError::Io(e.to_string()))?;
-    fs::set_permissions(&zsh_dir, fs::Permissions::from_mode(0o700))
-        .map_err(|e| HostError::Io(e.to_string()))?;
+    private_dir(&dir)?;
+    private_dir(&zsh_dir)?;
 
     write_atomic(&bash_rc, BASH_RC)?;
     write_atomic(&zsh_dir.join(".zshenv"), ZSH_ENV)?;
@@ -409,6 +414,23 @@ mod tests {
             & 0o777;
         assert_eq!(dir_mode, 0o700);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn private_dirs_are_0700() {
+        let root = std::env::temp_dir().join(format!(
+            "termust-private-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nested = root.join("a/b");
+        private_dir(&nested).unwrap();
+        let mode = fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

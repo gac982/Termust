@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn osc_title_cwd_and_prompt() {
         let mut e = engine();
-        e.feed(b"\x1b]0;cargo test\x07\x1b]7;file://host/home/u/repo\x07\x1b]133;A\x07");
+        e.feed(b"\x1b]0;cargo test\x07\x1b]7;file:///home/u/repo\x07\x1b]133;A\x07");
         assert_eq!(e.title(), Some("cargo test"));
         assert_eq!(e.cwd(), Some(&PathBuf::from("/home/u/repo")));
         assert_eq!(

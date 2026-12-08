@@ -1403,6 +1403,7 @@ dependencies = [
  "libc",
  "pangocairo",
  "pulldown-cmark",
+ "rusqlite",
  "termust-agents",
  "termust-core",
  "termust-fs-local",

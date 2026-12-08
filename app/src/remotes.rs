@@ -182,6 +182,14 @@ pub fn push(
         return finish_push(output);
     }
 
+    let Some((username, secret)) = credentials else {
+        return Err(i18n::tr("Missing HTTPS credentials for this origin"));
+    };
+    let password = secret
+        .as_str()
+        .map_err(|error| error.to_string())?
+        .to_string();
+
     let (script, user_fifo, pass_fifo) = askpass_files()?;
     let env = push_env(
         Transport::Https,
@@ -189,34 +197,37 @@ pub fn push(
         Some(&user_fifo),
         Some(&pass_fifo),
     );
-    let mut child = termust_host_exec::host_command_with_env("git", &args, Some(cwd), &env)
+    let child = match termust_host_exec::host_command_with_env("git", &args, Some(cwd), &env)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| {
-            i18n::tr_args(
+    {
+        Ok(child) => child,
+        Err(error) => {
+            cleanup_askpass(&user_fifo, &pass_fifo);
+            return Err(i18n::tr_args(
                 "could not run git: {error}",
                 &[("error", &error.to_string())],
-            )
-        })?;
-    let Some((username, secret)) = credentials else {
-        child.kill().ok();
-        cleanup_askpass(&user_fifo, &pass_fifo);
-        return Err(i18n::tr("Missing HTTPS credentials for this origin"));
+            ));
+        }
     };
-    let password = secret
-        .as_str()
-        .map_err(|error| error.to_string())?
-        .to_string();
     let user_writer = user_fifo.clone();
     let pass_writer = pass_fifo.clone();
     let writer = std::thread::spawn(move || {
         write_fifo(&user_writer, username.as_bytes())?;
         write_fifo(&pass_writer, password.as_bytes())
     });
-    let output = child
-        .wait_with_output()
-        .map_err(|error| i18n::tr_args("git push: {error}", &[("error", &error.to_string())]))?;
+    let output = match child.wait_with_output() {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = writer.join();
+            cleanup_askpass(&user_fifo, &pass_fifo);
+            return Err(i18n::tr_args(
+                "git push: {error}",
+                &[("error", &error.to_string())],
+            ));
+        }
+    };
     let fifo_result = writer.join().unwrap_or(Err(i18n::tr("askpass failed")));
     cleanup_askpass(&user_fifo, &pass_fifo);
     fifo_result?;
@@ -273,7 +284,10 @@ fn askpass_files() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let user = dir.join(format!("user-{id}.fifo"));
     let pass = dir.join(format!("pass-{id}.fifo"));
     make_fifo(&user)?;
-    make_fifo(&pass)?;
+    if let Err(error) = make_fifo(&pass) {
+        let _ = std::fs::remove_file(&user);
+        return Err(error);
+    }
     Ok((script, user, pass))
 }
 
@@ -319,12 +333,18 @@ fn write_fifo(path: &Path, data: &[u8]) -> Result<(), String> {
         // SAFETY: fd es válido y data/written están dentro del buffer.
         let result =
             unsafe { libc::write(fd, data[written..].as_ptr().cast(), data.len() - written) };
-        if result <= 0 {
-            // SAFETY: fd se cierra abajo; un fallo de escritura termina el loop.
-            unsafe { libc::close(fd) };
-            return Err(i18n::tr("could not write the credential to the FIFO"));
+        if result > 0 {
+            written += result as usize;
+            continue;
         }
-        written += result as usize;
+        let error = std::io::Error::last_os_error();
+        if matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        // SAFETY: fd se cierra abajo; un fallo de escritura termina el loop.
+        unsafe { libc::close(fd) };
+        return Err(i18n::tr("could not write the credential to the FIFO"));
     }
     // SAFETY: fd fue abierto arriba y no se usa después.
     unsafe { libc::close(fd) };
@@ -339,6 +359,20 @@ fn cleanup_askpass(user: &Path, pass: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_push_rejects_non_utf8_secret_before_spawning_git() {
+        let secret = Secret::new(vec![0xff, 0xfe]);
+        let result = push(
+            Path::new("."),
+            "origin",
+            "main",
+            Transport::Https,
+            Some(("user".into(), secret)),
+        );
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("UTF-8"));
+    }
 
     #[test]
     fn askpass_fifos_deliver_without_secret_in_argv() {

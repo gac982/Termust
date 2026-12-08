@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use termust_core::terminal::{PromptState, PromptStatus};
 
 const MAX_OSC: usize = 4096;
@@ -241,7 +242,44 @@ impl OscScanner {
 fn parse_file_url(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file://")?;
     let slash = rest.find('/')?;
+    let host = &rest[..slash];
+    if !host.is_empty() && !is_local_host(host) {
+        return None;
+    }
     Some(PathBuf::from(percent_decode(&rest[slash..])))
+}
+
+/// El OSC 7 lo emite el shell local; un host remoto no debe poder redirigir
+/// el panel de archivos ni el de git a rutas locales.
+fn is_local_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "[::1]"
+    {
+        return true;
+    }
+    let Some(local) = local_hostname() else {
+        return false;
+    };
+    local.eq_ignore_ascii_case(host)
+        || local
+            .split('.')
+            .next()
+            .is_some_and(|short| short.eq_ignore_ascii_case(host))
+}
+
+fn local_hostname() -> Option<&'static str> {
+    static HOST: OnceLock<Option<String>> = OnceLock::new();
+    HOST.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+            .ok()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    })
+    .as_deref()
 }
 
 fn percent_decode(s: &str) -> String {
@@ -295,15 +333,32 @@ mod tests {
     #[test]
     fn cwd_percent_decoded() {
         let mut s = OscScanner::new();
-        s.feed(b"\x1b]7;file://host/home/u/my%20repo\x07");
+        s.feed(b"\x1b]7;file:///home/u/my%20repo\x07");
         assert_eq!(s.cwd(), Some(&PathBuf::from("/home/u/my repo")));
     }
 
     #[test]
     fn percent_25_decodes_to_a_literal_percent() {
         let mut s = OscScanner::new();
-        s.feed(b"\x1b]7;file://host/home/u/a%2520b\x07");
+        s.feed(b"\x1b]7;file:///home/u/a%2520b\x07");
         assert_eq!(s.cwd(), Some(&PathBuf::from("/home/u/a%20b")));
+    }
+
+    #[test]
+    fn cwd_rejects_a_foreign_host() {
+        let mut s = OscScanner::new();
+        s.feed(b"\x1b]7;file://remote.example/tmp/evil\x07");
+        assert!(s.cwd().is_none());
+    }
+
+    #[test]
+    fn cwd_accepts_empty_or_local_host() {
+        let mut s = OscScanner::new();
+        s.feed(b"\x1b]7;file:///tmp/local\x07");
+        assert_eq!(s.cwd(), Some(&PathBuf::from("/tmp/local")));
+        let mut s = OscScanner::new();
+        s.feed(b"\x1b]7;file://localhost/tmp/localhost\x07");
+        assert_eq!(s.cwd(), Some(&PathBuf::from("/tmp/localhost")));
     }
 
     #[test]

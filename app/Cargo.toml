@@ -33,6 +33,7 @@ libc.workspace = true
 termust-i18n.workspace = true
 termust-git-remote.workspace = true
 termust-vault.workspace = true
+rusqlite.workspace = true
 termust-agents.workspace = true
 termust-syntax.workspace = true
 gtk4.workspace = true

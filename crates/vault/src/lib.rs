@@ -139,8 +139,21 @@ pub struct Vault {
 impl Vault {
     pub fn open(path: &Path, key: MasterKey) -> Result<Self, VaultError> {
         if let Some(parent) = path.parent() {
+            let created = !parent.exists();
             std::fs::create_dir_all(parent).map_err(|error| VaultError::Io(error.to_string()))?;
-            set_mode(parent, 0o700)?;
+            if created || parent.file_name().is_some_and(|name| name == "termust") {
+                set_mode(parent, 0o700)?;
+            }
+        }
+        if !path.exists() {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|error| VaultError::Io(error.to_string()))?;
         }
         let connection =
             Connection::open(path).map_err(|error| VaultError::Sql(error.to_string()))?;
@@ -173,6 +186,7 @@ impl Vault {
                 [SCHEMA_VERSION.to_string()],
             )
             .map_err(|error| VaultError::Sql(error.to_string()))?;
+        set_sidecar_modes(path)?;
         Ok(Self {
             connection,
             key,
@@ -219,6 +233,7 @@ impl Vault {
                 ],
             )
             .map_err(|error| VaultError::Sql(error.to_string()))?;
+        set_sidecar_modes(&self.path)?;
         Ok(())
     }
 
@@ -284,6 +299,7 @@ impl Vault {
             .execute("DELETE FROM credential WHERE origin = ?1", [origin])
             .map_err(|error| VaultError::Sql(error.to_string()))?;
         self.checkpoint()?;
+        set_sidecar_modes(&self.path)?;
         Ok(true)
     }
 
@@ -387,6 +403,18 @@ fn decrypt(
         .map_err(|_| VaultError::Tampered)
 }
 
+fn set_sidecar_modes(path: &Path) -> Result<(), VaultError> {
+    for suffix in ["-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        let sidecar = PathBuf::from(name);
+        if sidecar.exists() {
+            set_mode(&sidecar, 0o600)?;
+        }
+    }
+    Ok(())
+}
+
 fn set_mode(path: &Path, mode: u32) -> Result<(), VaultError> {
     use std::os::unix::fs::PermissionsExt;
     let permissions = std::fs::Permissions::from_mode(mode);
@@ -428,6 +456,8 @@ mod tests {
                     .as_nanos()
             ));
             fs::create_dir_all(&path).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
             Self { path }
         }
 
@@ -444,6 +474,29 @@ mod tests {
 
     fn key(byte: u8) -> MasterKey {
         MasterKey::from_bytes([byte; 32])
+    }
+
+    #[test]
+    fn vault_and_sidecars_are_private_and_parent_is_not_chmodded() {
+        let dir = TempDir::new("perms");
+        let parent = dir.path().join("public");
+        fs::create_dir_all(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = parent.join("vault.sqlite");
+        let before = fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+        let mut vault = Vault::open(&path, key(8)).expect("open");
+        vault
+            .put("https://example.com", "u", b"secret")
+            .expect("put");
+        let after = fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+        assert_eq!(before, after, "no se debe cambiar el padre existente");
+        for suffix in ["", "-wal", "-shm"] {
+            let candidate = PathBuf::from(format!("{}{suffix}", path.display()));
+            if candidate.exists() {
+                let mode = fs::metadata(&candidate).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{} debe ser 0600", candidate.display());
+            }
+        }
     }
 
     #[test]
