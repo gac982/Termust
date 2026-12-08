@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 use std::sync::Arc;
-use termust_git_local::{commit_hint, split_staged, ChangeKind, Diff, Git, Repo, RepoStatus};
+use termust_git_local::{
+    commit_hint, split_staged_indexed, ChangeKind, Diff, Git, Repo, RepoStatus,
+};
 use termust_git_remote::{parse_remote_url, Remote, Transport};
 
 const DIFF_CAP: usize = 5_000;
@@ -454,10 +456,12 @@ impl GitPanel {
         self.repo_label
             .set_tooltip_text(Some(&repo.root.display().to_string()));
         let branch = if status.branch.detached {
-            format!(
-                "detached @ {}",
-                &status.branch.head[..7.min(status.branch.head.len())]
-            )
+            let short: String = status.branch.head.chars().take(7).collect();
+            if short.len() == 7 && short.chars().all(|c| c.is_ascii_hexdigit()) {
+                format!("detached @ {short}")
+            } else {
+                "detached".to_string()
+            }
         } else {
             status.branch.head.clone()
         };
@@ -495,16 +499,16 @@ impl GitPanel {
             self.list.remove(&row);
         }
         self.row_files.borrow_mut().clear();
-        let (staged, unstaged) = split_staged(&status.files);
+        let (staged, unstaged) = split_staged_indexed(&status.files);
         if !status.files.is_empty() {
-            for (label, count) in [
-                (&i18n::tr("Staged"), staged.len()),
-                (&i18n::tr("Unstaged"), unstaged.len()),
+            for (label, files) in [
+                (i18n::tr("Staged"), &staged),
+                (i18n::tr("Unstaged"), &unstaged),
             ] {
-                if count == 0 {
+                if files.is_empty() {
                     continue;
                 }
-                let header = gtk::Label::new(Some(&format!("{label} ({count})")));
+                let header = gtk::Label::new(Some(&format!("{label} ({})", files.len())));
                 header.set_xalign(0.0);
                 header.add_css_class("dim-label");
                 header.add_css_class("caption");
@@ -516,24 +520,8 @@ impl GitPanel {
                 row.set_child(Some(&header));
                 self.list.append(&row);
                 self.row_files.borrow_mut().push(None);
-                if label == "Preparados" {
-                    for file in &staged {
-                        let index = status
-                            .files
-                            .iter()
-                            .position(|candidate| candidate == *file)
-                            .unwrap_or(0);
-                        self.append_file_row(file, index);
-                    }
-                } else {
-                    for file in &unstaged {
-                        let index = status
-                            .files
-                            .iter()
-                            .position(|candidate| candidate == *file)
-                            .unwrap_or(0);
-                        self.append_file_row(file, index);
-                    }
+                for (index, file) in files {
+                    self.append_file_row(file, *index);
                 }
             }
         }

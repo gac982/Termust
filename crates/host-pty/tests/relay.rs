@@ -197,6 +197,18 @@ fn closing_the_outer_pty_stops_the_host_shell() {
 }
 
 #[test]
+fn closing_outer_pty_escalates_when_shell_ignores_hup() {
+    let mut h = Harness::spawn(&["/bin/sh", "-c", "trap '' HUP; printf READY; sleep 30"]);
+    let ready = h.read_until("READY", Duration::from_secs(3));
+    assert!(ready.contains("READY"), "out={ready:?}");
+    h.close_master();
+    assert!(
+        h.wait(Duration::from_secs(4)).is_some(),
+        "el helper no terminó tras cerrar el PTY de transporte"
+    );
+}
+
+#[test]
 fn propagates_the_child_exit_code() {
     let mut h = Harness::spawn(&["/bin/sh", "-c", "exit 7"]);
     assert_eq!(h.wait(Duration::from_secs(3)), Some(7));

@@ -9,125 +9,144 @@ on:
       tag:
         description: "Tag to release (for example v1.2.3)"
         required: true
-        default: "v1.2.3"
         type: string
 
-permissions:
-  contents: write
+# Sin permisos por defecto: cada job declara solo los que necesita.
+permissions: {}
 
 jobs:
-  release:
-    name: Build and publish release
+  build:
+    name: Build release assets
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # El contenedor necesita privilegios para que flatpak-builder cree su
+    # sandbox, pero este job no tiene token de escritura ni secretos.
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:c9ef2bd7f2458a5c9066ad991017f3b7545f8ba6cffdac262f0785f952ff682f
       options: --privileged
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+      version: ${{ steps.vars.outputs.version }}
     steps:
       - name: Resolve tag
         id: vars
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || github.ref_name }}"
-          case "$TAG" in
-            v*) ;;
-            *) echo "tag must start with v" >&2; exit 1 ;;
-          esac
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "invalid tag: $TAG" >&2
+            exit 1
+          fi
+          printf 'tag=%s\nversion=%s\n' "$TAG" "${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.vars.outputs.tag }}
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Install Rust for SBOM
+      - name: Set reproducible timestamp
         run: |
           set -euo pipefail
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0"
 
       - name: Install Rust SDK extension
         run: |
           set -euo pipefail
           flatpak remote-add --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install -y flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
+          flatpak install -y flathub \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
 
       - name: Prepare Flatpak sources
         run: |
+          set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           ./scripts/flatpak-src.sh
 
       - name: Build Flatpak
-        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        uses: flatpak/flatpak-github-actions/flatpak-builder@0fadf5d65cdfbdb9c94c7a2f3637c41206cc1a70 # v6
         with:
           bundle: termust-${{ steps.vars.outputs.version }}.flatpak
           manifest-path: flatpak/io.github.gac982.Termust.yml
-          cache-key: flatpak-${{ steps.vars.outputs.tag }}-${{ github.sha }}
+          cache-key: flatpak-${{ steps.vars.outputs.tag }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Generate SBOM, key and checksums
         env:
-          RUSTUP_TOOLCHAIN: stable
+          TAG: ${{ steps.vars.outputs.tag }}
+          VERSION: ${{ steps.vars.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          BUNDLE=$(ls termust-${{ steps.vars.outputs.version }}*.flatpak | head -1)
-          [ -n "$BUNDLE" ] || {
-            echo "Flatpak bundle not found" >&2
+          BUNDLE="termust-${VERSION}.flatpak"
+          test -f "$BUNDLE" || {
+            echo "Flatpak bundle not found: $BUNDLE" >&2
             exit 1
           }
-          cp "$BUNDLE" "dist/termust-${{ steps.vars.outputs.version }}.flatpak"
-          python3 scripts/gen-sbom.py > \
-            "dist/termust-${{ steps.vars.outputs.version }}.cdx.json"
+          cp "$BUNDLE" "dist/$BUNDLE"
+          python3 scripts/gen-sbom.py > "dist/termust-${VERSION}.cdx.json"
 
-          if [ -f data/termust-release-key.asc ]; then
-            cp data/termust-release-key.asc dist/termust-release-key.asc
-          else
-            git fetch origin main
-            git show origin/main:data/termust-release-key.asc \
-              > dist/termust-release-key.asc
-          fi
+          # Clave y notas deben viajar dentro del tag: sin fallback a main.
+          test -f data/termust-release-key.asc || {
+            echo "data/termust-release-key.asc is missing from the tag" >&2
+            exit 1
+          }
+          cp data/termust-release-key.asc dist/termust-release-key.asc
+          test -f "release-notes/${TAG}.md" || {
+            echo "release-notes/${TAG}.md is missing from the tag" >&2
+            exit 1
+          }
+          cp "release-notes/${TAG}.md" dist/RELEASE_NOTES.md
 
           ( cd dist && sha256sum \
-              "termust-${{ steps.vars.outputs.version }}.flatpak" \
-              "termust-${{ steps.vars.outputs.version }}.cdx.json" \
+              "$BUNDLE" \
+              "termust-${VERSION}.cdx.json" \
               termust-release-key.asc > SHA256SUMS )
-
-      - name: Prepare release notes
-        id: notes
-        run: |
-          set -euo pipefail
-          NOTES=dist/RELEASE_NOTES.md
-          if [ -f "release-notes/${{ steps.vars.outputs.tag }}.md" ]; then
-            cp "release-notes/${{ steps.vars.outputs.tag }}.md" "$NOTES"
-          else
-            git fetch origin main
-            if ! git show \
-              "origin/main:release-notes/${{ steps.vars.outputs.tag }}.md" \
-              > "$NOTES" 2>/dev/null; then
-              printf 'Release %s\n' "${{ steps.vars.outputs.tag }}" > "$NOTES"
-            fi
-          fi
-
           {
             printf '\n## Checksums\n\n```\n'
             cat dist/SHA256SUMS
             printf '```\n'
-          } >> "$NOTES"
-          echo "body=$NOTES" >> "$GITHUB_OUTPUT"
+          } >> dist/RELEASE_NOTES.md
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets
+          path: dist
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ steps.vars.outputs.tag }}
-          name: Termust ${{ steps.vars.outputs.version }}
-          body_path: ${{ steps.notes.outputs.body }}
-          make_latest: ${{ !contains(steps.vars.outputs.tag, '-rc') }}
-          prerelease: ${{ contains(steps.vars.outputs.tag, '-rc') }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: Termust ${{ needs.build.outputs.version }}
+          body_path: dist/RELEASE_NOTES.md
+          make_latest: ${{ !contains(needs.build.outputs.tag, '-') }}
+          prerelease: ${{ contains(needs.build.outputs.tag, '-') }}
           files: |
-            dist/termust-${{ steps.vars.outputs.version }}.flatpak
-            dist/termust-${{ steps.vars.outputs.version }}.cdx.json
+            dist/termust-${{ needs.build.outputs.version }}.flatpak
+            dist/termust-${{ needs.build.outputs.version }}.cdx.json
             dist/SHA256SUMS
             dist/termust-release-key.asc

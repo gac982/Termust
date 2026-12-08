@@ -509,7 +509,8 @@ impl Viewer {
                 if weak.upgrade().is_none() {
                     return;
                 }
-                let (first_iter, _) = text_view.line_at_y(0);
+                let visible = text_view.visible_rect();
+                let (first_iter, _) = text_view.line_at_y(visible.y());
                 let first = first_iter.line().max(0) as usize;
                 let line_count = buffer.line_count().max(1) as usize;
                 let last = (first + 200).min(line_count.saturating_sub(1));
@@ -523,7 +524,7 @@ impl Viewer {
                     let layout = text_view.create_pango_layout(Some(&(line + 1).to_string()));
                     let text_width = layout.pixel_size().0;
                     let x = (width - text_width - 8) as f64;
-                    let y = rect.y() as f64;
+                    let y = (rect.y() - visible.y()) as f64;
                     cr.set_source_rgba(0.55, 0.55, 0.55, 0.85);
                     cr.move_to(x, y);
                     pangocairo::functions::show_layout(cr, &layout);
@@ -544,7 +545,9 @@ impl Viewer {
                 let Some(viewer) = weak.upgrade() else {
                     return;
                 };
-                let (iter, _) = text_view.line_at_y(y as i32);
+                let (_, buffer_y) =
+                    text_view.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, y as i32);
+                let (iter, _) = text_view.line_at_y(buffer_y);
                 let line = iter.line().max(0) as usize;
                 viewer.toggle_fold_at_line(line);
             });
@@ -826,11 +829,11 @@ impl Viewer {
     }
 
     fn apply_parsed(self: &Rc<Self>, parsed: Option<Parsed>) {
+        self.spinner.stop();
+        self.spinner.set_visible(false);
         let Some(parsed) = parsed else {
             return;
         };
-        self.spinner.stop();
-        self.spinner.set_visible(false);
         let folds = parsed.folds();
         let outline = parsed.outline();
         self.state.folds.replace(folds);
@@ -907,16 +910,14 @@ impl Viewer {
     }
 
     fn visible_lines(&self) -> (usize, usize) {
-        let (iter, _) = self.text_view.line_at_y(0);
-        let first = iter.line().max(0) as usize;
-        let height = self.text_view.allocated_height().max(1) as usize;
-        let line_height = self
+        let visible = self.text_view.visible_rect();
+        let (first_iter, _) = self.text_view.line_at_y(visible.y());
+        let first = first_iter.line().max(0) as usize;
+        let (last_iter, _) = self
             .text_view
-            .iter_location(&self.buffer.start_iter())
-            .height()
-            .max(1) as usize;
-        let visible = (height / line_height).max(1);
-        let last = (first + visible).min(self.line_count().saturating_sub(1));
+            .line_at_y(visible.y() + visible.height().max(1));
+        let last =
+            (last_iter.line().max(first as i32) as usize).min(self.line_count().saturating_sub(1));
         (first, last)
     }
 
@@ -961,10 +962,13 @@ impl Viewer {
     ) -> Option<(gtk::TextIter, gtk::TextIter)> {
         let content = self.state.content.borrow();
         let starts = self.state.line_starts.borrow();
-        let start_line = line_of_byte(&starts, start);
-        let end_line = line_of_byte(&starts, end);
-        let start_col = content.get(starts[start_line]..start)?.chars().count() as i32;
-        let end_col = content.get(starts[end_line]..end)?.chars().count() as i32;
+        // `iter_at_line_index` usa índice en bytes, no en caracteres.
+        content.get(..start)?;
+        content.get(..end)?;
+        let (start_line, start_col) = line_byte_col(&starts, start);
+        let (end_line, end_col) = line_byte_col(&starts, end);
+        let start_col = start_col as i32;
+        let end_col = end_col as i32;
         let start_iter = self
             .buffer
             .iter_at_line_index(start_line as i32, start_col)?;
@@ -1150,5 +1154,29 @@ fn line_of_byte(starts: &[usize], byte: usize) -> usize {
     match starts.binary_search(&byte) {
         Ok(index) => index,
         Err(index) => index.saturating_sub(1),
+    }
+}
+
+/// Línea y columna **en bytes** (lo que espera `iter_at_line_index`).
+fn line_byte_col(starts: &[usize], byte: usize) -> (usize, usize) {
+    let line = line_of_byte(starts, byte);
+    (line, byte.saturating_sub(starts[line]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_columns_survive_multibyte_lines() {
+        let content = "ñ\ná—😀\nfin";
+        let starts = line_starts(content);
+        assert_eq!(starts, vec![0, 3, 13]);
+        assert_eq!(line_byte_col(&starts, 0), (0, 0));
+        assert_eq!(line_byte_col(&starts, 3), (1, 0));
+        assert_eq!(line_byte_col(&starts, 5), (1, 2));
+        assert_eq!(line_byte_col(&starts, 8), (1, 5));
+        assert_eq!(line_byte_col(&starts, 13), (2, 0));
+        assert_eq!(line_byte_col(&starts, 16), (2, 3));
     }
 }

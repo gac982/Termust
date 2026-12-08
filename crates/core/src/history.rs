@@ -331,11 +331,24 @@ pub enum HistoryInsertError {
     MultilineWithoutBracketedPaste,
 }
 
-pub fn insertion_payload(text: &str, bracketed_paste: bool) -> Result<Vec<u8>, HistoryInsertError> {
-    let multiline = text.contains('\n');
-    if multiline && !bracketed_paste {
-        return Err(HistoryInsertError::MultilineWithoutBracketedPaste);
+/// Marcadores que un texto pegado podría usar para cerrar el modo paste e
+/// inyectar comandos. Se eliminan del cuerpo antes de enviarlo.
+const PASTE_START: &str = "\x1b[200~";
+const PASTE_END: &str = "\x1b[201~";
+
+/// Quita los marcadores de bracketed paste del texto pegado.
+pub fn sanitize_paste(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains(PASTE_START) || text.contains(PASTE_END) {
+        std::borrow::Cow::Owned(text.replace(PASTE_START, "").replace(PASTE_END, ""))
+    } else {
+        std::borrow::Cow::Borrowed(text)
     }
+}
+
+/// Bytes para el PTY de un pegado de portapapeles, saneados contra la
+/// inyección de `\x1b[201~`.
+pub fn clipboard_paste_payload(text: &str, bracketed_paste: bool) -> Vec<u8> {
+    let text = sanitize_paste(text);
     let mut out = Vec::with_capacity(text.len() + 12);
     if bracketed_paste {
         out.extend_from_slice(b"\x1b[200~");
@@ -344,7 +357,16 @@ pub fn insertion_payload(text: &str, bracketed_paste: bool) -> Result<Vec<u8>, H
     } else {
         out.extend_from_slice(text.as_bytes());
     }
-    Ok(out)
+    out
+}
+
+pub fn insertion_payload(text: &str, bracketed_paste: bool) -> Result<Vec<u8>, HistoryInsertError> {
+    // Sin bracketed paste un retorno de línea ejecuta el comando.
+    let multiline = text.contains('\n') || text.contains('\r');
+    if multiline && !bracketed_paste {
+        return Err(HistoryInsertError::MultilineWithoutBracketedPaste);
+    }
+    Ok(clipboard_paste_payload(text, bracketed_paste))
 }
 
 #[cfg(test)]
@@ -490,6 +512,29 @@ mod tests {
         assert_eq!(entries[0].timestamp, 1_700_000_000);
         assert_eq!(entries[1].text, "echo one\ntwo");
         assert_eq!(entries[1].timestamp, 1_700_000_001);
+    }
+
+    #[test]
+    fn pasted_text_cannot_close_bracketed_paste() {
+        let evil = "echo hi\x1b[201~; id";
+        let payload = clipboard_paste_payload(evil, true);
+        let text = String::from_utf8(payload).unwrap();
+        assert_eq!(text.matches("\x1b[201~").count(), 1);
+        assert!(text.starts_with("\x1b[200~"));
+        assert!(text.ends_with("\x1b[201~"));
+        assert!(!text.contains("hi\x1b[201~"));
+
+        let payload = clipboard_paste_payload("a\x1b[200~b", false);
+        assert_eq!(payload, b"ab");
+    }
+
+    #[test]
+    fn insertion_rejects_carriage_return_without_bracketed_paste() {
+        assert_eq!(
+            insertion_payload("cmd\rmore", false),
+            Err(HistoryInsertError::MultilineWithoutBracketedPaste)
+        );
+        assert!(insertion_payload("cmd\rmore", true).is_ok());
     }
 
     #[test]

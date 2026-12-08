@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Genera un SBOM CycloneDX 1.5 determinista desde cargo metadata."""
+import datetime
 import hashlib
 import json
 import os
@@ -16,10 +17,15 @@ meta = json.loads(
         text=True,
     )
 )
-version = meta["packages"][0]["version"]
+app = next(pkg for pkg in meta["packages"] if pkg["name"] == "termust-app")
+version = app["version"]
 workspace = {pkg["id"] for pkg in meta["packages"] if pkg["source"] is None}
+# Crates internas que no forman parte del binario distribuido.
+excluded = {"termust-conformance", "termust-render-gl"}
 components = []
 for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
+    if pkg["name"] in excluded:
+        continue
     if pkg["id"] in workspace and pkg["name"] != "termust-app":
         kind = "library"
     elif pkg["id"] in workspace:
@@ -41,10 +47,9 @@ for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
     components.append(component)
 
 payload = json.dumps(components, sort_keys=True, separators=(",", ":")).encode()
-serial = uuid.UUID(bytes=hashlib.sha256(payload).digest()[:16], version=4)
+digest = hashlib.sha256(payload).hexdigest()
+serial = uuid.uuid5(uuid.NAMESPACE_URL, f"termust:{version}:{digest}")
 epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "1763856000"))
-import datetime
-
 timestamp = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime(
     "%Y-%m-%dT%H:%M:%SZ"
 )

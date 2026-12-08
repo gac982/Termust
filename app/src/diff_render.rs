@@ -37,15 +37,14 @@ pub fn create_diff_tags(buffer: &gtk::TextBuffer) {
 /// Vuelca las líneas del diff aplicando los tags ya creados en el buffer.
 pub fn fill_diff_buffer(buffer: &gtk::TextBuffer, diff: &Diff) {
     for line in &diff.lines {
+        let start_offset = buffer.end_iter().offset();
         let mut end = buffer.end_iter();
         buffer.insert(&mut end, &format!("{}\n", line.text));
         if let Some(tag) = tag_for(line.kind) {
-            let line_number = buffer.line_count().saturating_sub(1);
-            if let Some(line_start) = buffer.iter_at_line(line_number) {
-                let mut line_end = line_start;
-                line_end.forward_to_line_end();
-                buffer.apply_tag_by_name(tag, &line_start, &line_end);
-            }
+            let line_start = buffer.iter_at_offset(start_offset);
+            let mut line_end = line_start;
+            line_end.forward_to_line_end();
+            buffer.apply_tag_by_name(tag, &line_start, &line_end);
         }
     }
 }
@@ -54,6 +53,42 @@ pub fn fill_diff_buffer(buffer: &gtk::TextBuffer, diff: &Diff) {
 mod tests {
     use super::*;
     use termust_git_local::DiffLineKind;
+
+    #[test]
+    fn applies_tags_to_the_inserted_line_not_the_trailing_newline() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let buffer = gtk::TextBuffer::new(None);
+        create_diff_tags(&buffer);
+        let diff = Diff {
+            lines: vec![
+                termust_git_local::DiffLine {
+                    kind: DiffLineKind::Add,
+                    text: "+added".into(),
+                },
+                termust_git_local::DiffLine {
+                    kind: DiffLineKind::Context,
+                    text: " context".into(),
+                },
+            ],
+            truncated: false,
+            binary: false,
+        };
+        fill_diff_buffer(&buffer, &diff);
+        let start = buffer.start_iter();
+        let tags: Vec<String> = start
+            .tags()
+            .iter()
+            .filter_map(|tag| tag.name().map(|name| name.to_string()))
+            .collect();
+        assert!(
+            tags.iter().any(|name| name == "termust-diff-add"),
+            "tags: {tags:?}"
+        );
+        let second = buffer.iter_at_line(1).unwrap();
+        assert!(second.tags().is_empty());
+    }
 
     #[test]
     fn maps_diff_kinds_to_tags() {

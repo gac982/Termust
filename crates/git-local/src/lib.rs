@@ -527,10 +527,27 @@ fn kind_for(index: char, worktree: char, conflict: bool) -> ChangeKind {
 }
 
 /// Para la UI: separa las entradas en staged y no staged.
+pub type IndexedFile<'a> = (usize, &'a ChangedFile);
+
+pub fn split_staged_indexed(files: &[ChangedFile]) -> (Vec<IndexedFile<'_>>, Vec<IndexedFile<'_>>) {
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        if file.is_staged() && file.kind != ChangeKind::Conflict {
+            staged.push((index, file));
+        } else {
+            unstaged.push((index, file));
+        }
+    }
+    (staged, unstaged)
+}
+
 pub fn split_staged(files: &[ChangedFile]) -> (Vec<&ChangedFile>, Vec<&ChangedFile>) {
-    files
-        .iter()
-        .partition(|file| file.is_staged() && file.kind != ChangeKind::Conflict)
+    let (staged, unstaged) = split_staged_indexed(files);
+    (
+        staged.into_iter().map(|(_, file)| file).collect(),
+        unstaged.into_iter().map(|(_, file)| file).collect(),
+    )
 }
 
 #[cfg(test)]
@@ -540,6 +557,32 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
     use std::sync::Arc;
+
+    #[test]
+    fn split_staged_indexed_keeps_original_indices() {
+        let file = |name: &str, index: char, worktree: char, kind: ChangeKind| ChangedFile {
+            path: PathBuf::from(name),
+            orig_path: None,
+            index,
+            worktree,
+            kind,
+        };
+        let files = vec![
+            file("staged.rs", 'M', '.', ChangeKind::Modified),
+            file("dirty.rs", '.', 'M', ChangeKind::Modified),
+            file("new.rs", '?', '?', ChangeKind::Untracked),
+        ];
+        let (staged, unstaged) = split_staged_indexed(&files);
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].0, 0);
+        assert_eq!(staged[0].1.path, PathBuf::from("staged.rs"));
+        assert_eq!(unstaged.len(), 2);
+        assert_eq!(unstaged[0].0, 1);
+        assert_eq!(unstaged[1].0, 2);
+        let (staged_refs, unstaged_refs) = split_staged(&files);
+        assert_eq!(staged_refs.len(), 1);
+        assert_eq!(unstaged_refs.len(), 2);
+    }
 
     struct TempDir {
         path: PathBuf,

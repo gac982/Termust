@@ -967,14 +967,7 @@ fn paste_from(
 }
 
 fn send_paste(session: &Rc<RefCell<Box<dyn PtySession>>>, text: &str, bracketed: bool) {
-    let mut bytes = Vec::with_capacity(text.len() + 12);
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[200~");
-    }
-    bytes.extend_from_slice(text.as_bytes());
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[201~");
-    }
+    let bytes = termust_core::history::clipboard_paste_payload(text, bracketed);
     let _ = session.borrow_mut().write(&bytes);
 }
 

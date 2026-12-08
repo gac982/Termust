@@ -12,6 +12,7 @@
 use std::ffi::CString;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::time::{Duration, Instant};
 
 /// Restaura los atributos del terminal de transporte al salir.
 struct TermiosGuard {
@@ -71,9 +72,15 @@ fn debug(msg: &str) {
 
 fn main() {
     debug("start");
-    let argv: Vec<CString> = std::env::args_os()
-        .skip(1)
-        .filter(|a| a != "--")
+    let mut raw = std::env::args_os().skip(1);
+    let first = raw.next();
+    let args: Vec<std::ffi::OsString> = match first {
+        Some(arg) if arg == "--" => raw.collect(),
+        Some(arg) => std::iter::once(arg).chain(raw).collect(),
+        None => Vec::new(),
+    };
+    let argv: Vec<CString> = args
+        .iter()
         .filter_map(|a| CString::new(a.as_bytes()).ok())
         .collect();
     if argv.is_empty() {
@@ -146,7 +153,7 @@ unsafe fn child_fail(what: &str) -> ! {
 
 fn open_pty() -> io::Result<(i32, i32)> {
     unsafe {
-        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
         if master < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -161,7 +168,10 @@ fn open_pty() -> io::Result<(i32, i32)> {
             libc::close(master);
             return Err(err);
         }
-        let slave = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        let slave = libc::open(
+            name.as_ptr(),
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+        );
         if slave < 0 {
             let err = io::Error::last_os_error();
             libc::close(master);
@@ -234,10 +244,8 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
             let len = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
             debug(&format!("stdin read len={len}"));
             if len == 0 {
-                // El sandbox cerró el PTY de transporte: terminar el shell.
-                unsafe {
-                    libc::kill(pid, libc::SIGHUP);
-                }
+                // El sandbox cerró el PTY de transporte: el teardown final
+                // cierra el master y señala al grupo.
                 break;
             }
             if len > 0 {
@@ -247,12 +255,7 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
                 match err.kind() {
                     io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => {}
                     // EIO/HUP: el otro extremo del PTY de transporte murió.
-                    _ => {
-                        unsafe {
-                            libc::kill(pid, libc::SIGHUP);
-                        }
-                        break;
-                    }
+                    _ => break,
                 }
             }
         }
@@ -278,19 +281,51 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
         }
     }
 
-    if unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == 0 {
-        unsafe {
-            libc::kill(pid, libc::SIGHUP);
-            libc::waitpid(pid, &mut status, 0);
-        }
-    }
     drain_nonblocking(master);
-    // Cerrar el master del PTY interno cuelga la sesión: el foreground
-    // (btop, sleep, etc.) recibe SIGHUP aunque no sea hijo del shell.
+    // Cerrar el master primero: el kernel manda SIGHUP al foreground pgrp
+    // (btop, sleep, etc.) aunque no sea hijo directo del shell.
     unsafe {
         libc::close(master);
     }
+    stop_child(pid, &mut status);
     exit_code(status)
+}
+
+/// Termina el shell con una espera acotada: HUP al grupo, luego TERM y KILL.
+fn stop_child(pid: libc::pid_t, status: &mut libc::c_int) {
+    unsafe {
+        libc::kill(-pid, libc::SIGHUP);
+        libc::kill(pid, libc::SIGHUP);
+    }
+    if wait_bounded(pid, status, Duration::from_millis(1200)) {
+        return;
+    }
+    unsafe {
+        libc::kill(-pid, libc::SIGTERM);
+        libc::kill(pid, libc::SIGTERM);
+    }
+    if wait_bounded(pid, status, Duration::from_millis(600)) {
+        return;
+    }
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+        libc::kill(pid, libc::SIGKILL);
+        libc::waitpid(pid, status, 0);
+    }
+}
+
+fn wait_bounded(pid: libc::pid_t, status: &mut libc::c_int, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let result = unsafe { libc::waitpid(pid, status, libc::WNOHANG) };
+        if result == pid || result < 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn drain_nonblocking(master: i32) {

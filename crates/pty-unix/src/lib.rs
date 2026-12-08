@@ -2,7 +2,7 @@
 
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token, Waker};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -16,6 +16,8 @@ use termust_core::terminal::Size;
 
 const WAKE_TOKEN: Token = Token(0);
 const READ_BUF: usize = 65536;
+/// Tope de bytes en cola hacia el consumidor antes de dejar de leer el PTY.
+const MAX_PENDING_OUT: usize = 4 * 1024 * 1024;
 const EVENT_QUEUE: usize = 64;
 
 enum HubCmd {
@@ -42,6 +44,13 @@ struct Entry {
     file: File,
     child: Child,
     tx: SyncSender<PtyEvent>,
+    /// Salida leída del PTY que el consumidor todavía no aceptó.
+    pending_out: VecDeque<Vec<u8>>,
+    pending_bytes: usize,
+    /// Escrituras parciales al PTY (fd no bloqueante).
+    pending_write: VecDeque<u8>,
+    /// READABLE registrado (se apaga bajo backpressure).
+    reading: bool,
 }
 
 pub struct UnixPtySpawner {
@@ -124,7 +133,7 @@ impl PtySpawner for UnixPtySpawner {
                 return Err(PtyError::Io(e.to_string()));
             }
         };
-        let query_fd = unsafe { libc::dup(master) };
+        let query_fd = unsafe { libc::fcntl(master, libc::F_DUPFD_CLOEXEC, 0) };
         if query_fd >= 0 {
             unsafe {
                 let flags = libc::fcntl(query_fd, libc::F_GETFD);
@@ -288,16 +297,32 @@ fn hub_loop(mut poll: Poll, rx: Receiver<HubCmd>) {
     let mut entries: HashMap<usize, Entry> = HashMap::new();
 
     loop {
-        if let Err(e) = poll.poll(&mut events, Some(std::time::Duration::from_millis(500))) {
+        let pending = entries.values().any(|entry| !entry.pending_out.is_empty());
+        let timeout = if pending {
+            std::time::Duration::from_millis(20)
+        } else {
+            std::time::Duration::from_millis(500)
+        };
+        if let Err(e) = poll.poll(&mut events, Some(timeout)) {
             if e.kind() != std::io::ErrorKind::Interrupted {
                 eprintln!("termust-pty: poll error: {e}");
                 return;
             }
         }
 
-        while let Ok(cmd) = rx.try_recv() {
-            if !handle_cmd(&mut poll, &mut entries, cmd) {
-                return;
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(cmd) => {
+                    if !handle_cmd(&mut poll, &mut entries, cmd) {
+                        return;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
             }
         }
 
@@ -312,9 +337,25 @@ fn hub_loop(mut poll: Poll, rx: Receiver<HubCmd>) {
             if ev.is_readable() || ev.is_read_closed() || ev.is_error() {
                 read_entry(&mut poll, &mut entries, token);
             }
+            if ev.is_writable() {
+                flush_write(&mut poll, &mut entries, token);
+            }
         }
 
+        let tokens: Vec<usize> = entries.keys().copied().collect();
+        for token in tokens {
+            drain_out(&mut poll, &mut entries, token);
+        }
         reap_exited(&mut poll, &mut entries);
+
+        if disconnected {
+            // El spawner y sus handles se soltaron: terminar los PTY y el hilo.
+            let ids: Vec<usize> = entries.keys().copied().collect();
+            for id in ids {
+                close_entry(&mut poll, &mut entries, id, true, None);
+            }
+            return;
+        }
     }
 }
 
@@ -329,6 +370,92 @@ fn reap_exited(poll: &mut Poll, entries: &mut HashMap<usize, Entry>) {
     }
     for (id, code) in done {
         close_entry(poll, entries, id, false, Some(code));
+    }
+}
+
+/// Ajusta READABLE/WRITABLE según el estado del panel.
+fn set_interest(poll: &mut Poll, entry: &mut Entry, token: usize) {
+    let write = !entry.pending_write.is_empty();
+    let fd = entry.file.as_raw_fd();
+    let mut source = SourceFd(&fd);
+    if !entry.reading && !write {
+        let _ = poll.registry().deregister(&mut source);
+        return;
+    }
+    let interest = match (entry.reading, write) {
+        (true, false) => Interest::READABLE,
+        (false, true) => Interest::WRITABLE,
+        (true, true) => Interest::READABLE | Interest::WRITABLE,
+        (false, false) => unreachable!(),
+    };
+    let _ = poll
+        .registry()
+        .reregister(&mut source, Token(token), interest);
+}
+
+/// Vacía la cola de escritura sin bloquear el hub.
+fn flush_write(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize) {
+    let Some(entry) = entries.get_mut(&token) else {
+        return;
+    };
+    while !entry.pending_write.is_empty() {
+        let written = {
+            let (front, _) = entry.pending_write.as_slices();
+            entry.file.write(front)
+        };
+        match written {
+            Ok(0) => break,
+            Ok(n) => {
+                entry.pending_write.drain(..n);
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                break;
+            }
+            Err(e) => {
+                entry.pending_write.clear();
+                let _ = entry.tx.try_send(PtyEvent::Error(e.to_string()));
+                break;
+            }
+        }
+    }
+    set_interest(poll, entry, token);
+}
+
+/// Reintenta entregar salida al consumidor y reanuda la lectura si drenó.
+fn drain_out(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize) {
+    let (reopen, disconnected) = {
+        let Some(entry) = entries.get_mut(&token) else {
+            return;
+        };
+        let mut disconnected = false;
+        while let Some(chunk) = entry.pending_out.front().cloned() {
+            match entry.tx.try_send(PtyEvent::Output(chunk.clone())) {
+                Ok(()) => {
+                    entry.pending_out.pop_front();
+                    entry.pending_bytes = entry.pending_bytes.saturating_sub(chunk.len());
+                }
+                Err(std::sync::mpsc::TrySendError::Full(_)) => break,
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        let reopen = !entry.reading && entry.pending_bytes < MAX_PENDING_OUT / 2;
+        if reopen {
+            entry.reading = true;
+            set_interest(poll, entry, token);
+        }
+        (reopen, disconnected)
+    };
+    if reopen {
+        read_entry(poll, entries, token);
+    }
+    if disconnected {
+        close_entry(poll, entries, token, true, None);
     }
 }
 
@@ -349,7 +476,18 @@ fn handle_cmd(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, cmd: HubCmd)
                 .register(&mut source, token, Interest::READABLE)
                 .is_ok()
             {
-                entries.insert(id as usize, Entry { file, child, tx });
+                entries.insert(
+                    id as usize,
+                    Entry {
+                        file,
+                        child,
+                        tx,
+                        pending_out: VecDeque::new(),
+                        pending_bytes: 0,
+                        pending_write: VecDeque::new(),
+                        reading: true,
+                    },
+                );
                 // Drain output/EOF that may have arrived before registration.
                 read_entry(poll, entries, id as usize);
             } else {
@@ -357,11 +495,11 @@ fn handle_cmd(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, cmd: HubCmd)
             }
         }
         HubCmd::Write { id, bytes } => {
-            if let Some(e) = entries.get_mut(&(id as usize)) {
-                if let Err(err) = e.file.write_all(&bytes) {
-                    let _ = e.tx.send(PtyEvent::Error(err.to_string()));
-                }
+            let token = id as usize;
+            if let Some(e) = entries.get_mut(&token) {
+                e.pending_write.extend(bytes);
             }
+            flush_write(poll, entries, token);
         }
         HubCmd::Resize { id, size } => {
             if let Some(e) = entries.get(&(id as usize)) {
@@ -385,6 +523,9 @@ fn read_entry(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize
         let Some(entry) = entries.get_mut(&token) else {
             return;
         };
+        if !entry.reading {
+            return;
+        }
         // Drain until WouldBlock: mio es edge-triggered y un EOF puede venir
         // en el mismo evento que los datos; si no se drena, se pierde el HUP.
         for _ in 0..16 {
@@ -414,14 +555,32 @@ fn read_entry(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize
     }
 
     for chunk in chunks {
-        let failed = entries
-            .get_mut(&token)
-            .map(|e| e.tx.send(PtyEvent::Output(chunk)).is_err())
-            .unwrap_or(true);
-        if failed {
-            close = Some(true);
+        let Some(entry) = entries.get_mut(&token) else {
             break;
+        };
+        match entry.tx.try_send(PtyEvent::Output(chunk)) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Full(event)) => {
+                if let PtyEvent::Output(chunk) = event {
+                    entry.pending_bytes += chunk.len();
+                    entry.pending_out.push_back(chunk);
+                }
+                // Consumidor lento: dejar de leer este PTY (backpressure).
+                entry.reading = false;
+                break;
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                close = Some(true);
+                break;
+            }
         }
+    }
+
+    if let Some(entry) = entries.get_mut(&token) {
+        if entry.pending_bytes >= MAX_PENDING_OUT {
+            entry.reading = false;
+        }
+        set_interest(poll, entry, token);
     }
 
     if let Some(msg) = error {
@@ -442,20 +601,32 @@ fn close_entry(
     kill: bool,
     known: Option<Option<i32>>,
 ) {
-    let Some(mut entry) = entries.remove(&token) else {
+    let Some(entry) = entries.remove(&token) else {
         return;
     };
     let fd = entry.file.as_raw_fd();
     let mut source = SourceFd(&fd);
     let _ = poll.registry().deregister(&mut source);
-    if kill {
-        let _ = entry.child.kill();
+    match known {
+        Some(code) => {
+            let _ = entry.tx.send(PtyEvent::Exited(code));
+        }
+        None => {
+            // No bloquear el hub esperando al hijo: se cosecha en un hilo
+            // corto y el consumidor recibe Exited cuando termina.
+            let mut child = entry.child;
+            if kill {
+                let _ = child.kill();
+            }
+            let tx = entry.tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("termust-pty-reap".into())
+                .spawn(move || {
+                    let code = child.wait().ok().and_then(|status| status.code());
+                    let _ = tx.send(PtyEvent::Exited(code));
+                });
+        }
     }
-    let code = match known {
-        Some(code) => code,
-        None => entry.child.wait().ok().and_then(|s| s.code()),
-    };
-    let _ = entry.tx.send(PtyEvent::Exited(code));
 }
 
 fn set_winsize(fd: RawFd, size: Size) {
@@ -529,6 +700,70 @@ mod tests {
         }
         assert!(String::from_utf8_lossy(&out).contains("ping"));
         handle.session.kill().unwrap();
+    }
+
+    #[test]
+    fn large_paste_is_not_truncated() {
+        let spawner = UnixPtySpawner::new().unwrap();
+        let mut handle = spawner
+            .spawn(spec(&["/bin/sh", "-c", "stty raw -echo; cat"]))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let payload = vec![b'x'; 256 * 1024];
+        handle.session.write(&payload).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut out = Vec::new();
+        while out.len() < payload.len() && Instant::now() < deadline {
+            match handle.events.recv_timeout(Duration::from_millis(200)) {
+                Ok(PtyEvent::Output(bytes)) => out.extend_from_slice(&bytes),
+                Ok(PtyEvent::Error(e)) => panic!("pty error: {e}"),
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            out.len(),
+            payload.len(),
+            "paste truncado: {} de {} bytes",
+            out.len(),
+            payload.len()
+        );
+        assert!(out.iter().all(|byte| *byte == b'x'));
+        let _ = handle.session.kill();
+    }
+
+    #[test]
+    fn a_stalled_consumer_does_not_freeze_other_ptys() {
+        let spawner = UnixPtySpawner::new().unwrap();
+        let mut noisy = spawner.spawn(spec(&["/bin/sh", "-c", "yes"])).unwrap();
+        // El receptor de `noisy` no se lee: su cola se llena a propósito.
+        let mut quiet = spawner
+            .spawn(spec(&["/bin/sh", "-c", "stty raw -echo; cat"]))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        quiet.session.write(b"ping\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut out = Vec::new();
+        while Instant::now() < deadline {
+            match quiet.events.recv_timeout(Duration::from_millis(150)) {
+                Ok(PtyEvent::Output(bytes)) => {
+                    out.extend_from_slice(&bytes);
+                    if out.windows(4).any(|window| window == b"ping") {
+                        break;
+                    }
+                }
+                Ok(PtyEvent::Error(e)) => panic!("pty error: {e}"),
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        let _ = noisy.session.kill();
+        let _ = quiet.session.kill();
+        assert!(
+            out.windows(4).any(|window| window == b"ping"),
+            "el PTY tranquilo quedó congelado por el flood; out={:?}",
+            String::from_utf8_lossy(&out)
+        );
     }
 
     #[test]
