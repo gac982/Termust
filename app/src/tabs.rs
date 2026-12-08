@@ -24,6 +24,13 @@ use termust_ui::TerminalView;
 use crate::appearance::Appearance;
 use crate::i18n;
 
+mod layout;
+mod restore;
+mod status;
+
+use layout::{schedule_positions, scrollback_lines};
+pub use restore::restored_session;
+
 struct Entry {
     id: TabId,
     page: TabPage,
@@ -54,11 +61,22 @@ pub struct TabManager {
     window: ApplicationWindow,
     appearance: Rc<Appearance>,
     agents: HashMap<(TabId, PaneId), AgentStatus>,
-    suspend_ratios: Rc<Cell<bool>>,
-    suspend_focus: Rc<Cell<bool>>,
+    suspend_ratios: Rc<Cell<u64>>,
+    suspend_focus: Rc<Cell<u64>>,
     close_dialog_open: Rc<Cell<bool>>,
     dirty: Cell<bool>,
     restore_queue: Vec<TabId>,
+}
+
+fn suspend_for(cell: &Rc<Cell<u64>>) {
+    let token = cell.get().wrapping_add(1).max(1);
+    cell.set(token);
+    let cell = cell.clone();
+    glib::timeout_add_local_once(Duration::from_millis(80), move || {
+        if cell.get() == token {
+            cell.set(0);
+        }
+    });
 }
 
 impl TabManager {
@@ -89,8 +107,8 @@ impl TabManager {
             window,
             appearance,
             agents: HashMap::new(),
-            suspend_ratios: Rc::new(Cell::new(false)),
-            suspend_focus: Rc::new(Cell::new(false)),
+            suspend_ratios: Rc::new(Cell::new(0)),
+            suspend_focus: Rc::new(Cell::new(0)),
             close_dialog_open: Rc::new(Cell::new(false)),
             dirty: Cell::new(true),
             restore_queue: Vec::new(),
@@ -144,8 +162,8 @@ impl TabManager {
             window,
             appearance,
             agents: HashMap::new(),
-            suspend_ratios: Rc::new(Cell::new(false)),
-            suspend_focus: Rc::new(Cell::new(false)),
+            suspend_ratios: Rc::new(Cell::new(0)),
+            suspend_focus: Rc::new(Cell::new(0)),
             close_dialog_open: Rc::new(Cell::new(false)),
             dirty: Cell::new(true),
             restore_queue: Vec::new(),
@@ -274,10 +292,8 @@ impl TabManager {
             panes.insert(*pane, view);
         }
 
-        self.suspend_ratios.set(true);
-        self.suspend_focus.set(true);
-        let suspend_focus = self.suspend_focus.clone();
-        glib::timeout_add_local_once(Duration::from_millis(80), move || suspend_focus.set(false));
+        suspend_for(&self.suspend_ratios);
+        suspend_for(&self.suspend_focus);
         let mut positions = Vec::new();
         let mut path = Vec::new();
         let root = self.build_node(tab_id, &layout, &panes, &mut path, &mut positions);
@@ -302,8 +318,6 @@ impl TabManager {
         page.set_tooltip(&tab_cwd.display().to_string());
 
         schedule_positions(positions);
-        let suspend = self.suspend_ratios.clone();
-        glib::timeout_add_local_once(Duration::from_millis(80), move || suspend.set(false));
         self.mark_dirty();
         Ok(())
     }
@@ -421,7 +435,7 @@ impl TabManager {
         let suspend = self.suspend_focus.clone();
         let focus = gtk::EventControllerFocus::new();
         focus.connect_enter(move |_| {
-            if suspend.get() {
+            if suspend.get() != 0 {
                 return;
             }
             if let Ok(mut model) = model.try_borrow_mut() {
@@ -469,7 +483,7 @@ impl TabManager {
                     paned.connect_position_notify(move |paned| {
                         // Paneles viejos (aún referenciados por posiciones
                         // pendientes) no deben tocar el modelo.
-                        if suspend.get() || paned.parent().is_none() {
+                        if suspend.get() != 0 || paned.parent().is_none() {
                             return;
                         }
                         let extent = match paned.orientation() {
@@ -514,10 +528,8 @@ impl TabManager {
             return;
         };
 
-        self.suspend_ratios.set(true);
-        self.suspend_focus.set(true);
-        let suspend_focus = self.suspend_focus.clone();
-        glib::timeout_add_local_once(Duration::from_millis(80), move || suspend_focus.set(false));
+        suspend_for(&self.suspend_ratios);
+        suspend_for(&self.suspend_focus);
         let entry = &self.entries[index];
         if layout.len() > 1 {
             entry.container.add_css_class("termust-multi-pane");
@@ -539,8 +551,6 @@ impl TabManager {
         let root = self.build_node(tab_id, &layout, &entry.panes, &mut path, &mut positions);
         entry.container.append(&root);
         schedule_positions(positions);
-        let suspend = self.suspend_ratios.clone();
-        glib::timeout_add_local_once(Duration::from_millis(80), move || suspend.set(false));
         self.mark_dirty();
     }
 
@@ -833,76 +843,6 @@ impl TabManager {
         self.entries.len()
     }
 
-    /// Pestañas en orden, con título visible, cwd y cuál está activa.
-    /// Detecta agentes en todos los paneles y actualiza su estado.
-    pub fn update_agents(&mut self, catalog: &AgentCatalog) {
-        let mut detected: HashMap<(TabId, PaneId), AgentStatus> = HashMap::new();
-        for entry in &self.entries {
-            for (pane, view) in &entry.panes {
-                if view.exited() {
-                    // Se conserva la detección para mostrar Exited.
-                }
-                let argv = view.foreground_command();
-                let title = view.title();
-                let Some(rule) = catalog.detect(argv.as_deref(), title.as_deref()) else {
-                    continue;
-                };
-                let lines = view.recent_lines(50);
-                let cwd = view
-                    .cwd()
-                    .or_else(|| entry.pane_cwds.get(pane).cloned())
-                    .unwrap_or_default();
-                let alive = !view.exited() && view.has_foreground_job();
-                let status = catalog.evaluate(
-                    rule,
-                    &AgentInput {
-                        title: title.as_deref(),
-                        recent_lines: &lines,
-                        alive,
-                        exit_code: view.exit_code(),
-                        activity_age: view.output_age(),
-                        cwd: &cwd,
-                    },
-                );
-                detected.insert((entry.id, *pane), status);
-            }
-        }
-        self.agents = detected;
-    }
-
-    pub fn active_agent(&self) -> Option<AgentStatus> {
-        let index = self.active_entry_index()?;
-        let entry = &self.entries[index];
-        let pane = self
-            .model
-            .borrow()
-            .get(entry.id)
-            .map(|tab| tab.active_pane)?;
-        self.agents.get(&(entry.id, pane)).cloned()
-    }
-
-    pub fn tab_summaries(&self) -> Vec<TabSummary> {
-        let active = self.active_entry_index();
-        let model = self.model.borrow();
-        self.entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let cwd = model
-                    .get(entry.id)
-                    .map(|tab| tab.cwd.clone())
-                    .unwrap_or_default();
-                TabSummary {
-                    id: entry.id,
-                    title: entry.page.title().to_string(),
-                    cwd,
-                    active: Some(index) == active,
-                    attention: entry.page.needs_attention(),
-                }
-            })
-            .collect()
-    }
-
     pub fn active_pane_count(&self) -> usize {
         self.model.borrow().active().layout.len()
     }
@@ -1131,110 +1071,6 @@ impl TabManager {
             for view in entry.panes.values() {
                 view.set_history_limit(lines);
             }
-        }
-    }
-
-    pub fn update_titles(&mut self) {
-        let selected = self.tab_view.selected_page().map(|p| p.as_ptr());
-        struct Update {
-            page: TabPage,
-            tab_id: TabId,
-            title: Option<String>,
-            cwd: Option<PathBuf>,
-            foreground: Option<String>,
-            exited: bool,
-            panes: Vec<String>,
-        }
-        let mut updates = Vec::new();
-
-        for entry in &self.entries {
-            let (active, leaves) = {
-                let model = self.model.borrow();
-                match model.get(entry.id) {
-                    Some(tab) => (tab.active_pane, tab.layout.leaves()),
-                    None => continue,
-                }
-            };
-            let view = entry.panes.get(&active);
-            let title = view.and_then(|view| view.title());
-            let cwd = view.and_then(|view| view.cwd());
-            let foreground = view
-                .and_then(|view| view.running_command())
-                .or_else(|| view.and_then(|view| view.foreground_command()));
-            let exited = entry.panes.values().any(|view| view.exited());
-            if let Some(view) = view {
-                // Solo la pestaña visible y solo cuando hubo salida nueva:
-                // recent_lines copia toda la grilla.
-                if Some(entry.page.as_ptr()) == selected
-                    && view.output_age().map(|age| age < Duration::from_secs(2)) == Some(true)
-                {
-                    let last = view.recent_lines(1).join(" ");
-                    if !last.is_empty() {
-                        view.set_accessible_description(&last);
-                    }
-                }
-            }
-            let mut pane_lines = Vec::new();
-            for pane in leaves {
-                if let Some(view) = entry.panes.get(&pane) {
-                    let cwd = view
-                        .cwd()
-                        .map(|c| c.display().to_string())
-                        .unwrap_or_else(|| "?".into());
-                    pane_lines.push(format!("panel {pane}: {cwd}"));
-                }
-            }
-            updates.push(Update {
-                page: entry.page.clone(),
-                tab_id: entry.id,
-                title,
-                cwd,
-                foreground,
-                exited,
-                panes: pane_lines,
-            });
-        }
-
-        let mut session_changed = false;
-        for update in updates {
-            {
-                let mut model = self.model.borrow_mut();
-                if let Some(tab) = model.get_mut(update.tab_id) {
-                    if tab.last_osc_title != update.title {
-                        tab.last_osc_title = update.title;
-                    }
-                    if let Some(cwd) = update.cwd {
-                        if tab.cwd != cwd {
-                            tab.cwd = cwd;
-                            session_changed = true;
-                        }
-                    }
-                }
-            }
-            let (spec, label) = {
-                let model = self.model.borrow();
-                let Some(tab) = model.get(update.tab_id) else {
-                    continue;
-                };
-                (
-                    display_title(tab, update.foreground.as_deref()),
-                    tab_label(tab, update.foreground.as_deref()),
-                )
-            };
-            update.page.set_title(&label);
-            let mut tooltip = spec.tooltip;
-            for line in update.panes {
-                tooltip.push('\n');
-                tooltip.push_str(&line);
-            }
-            update.page.set_tooltip(&tooltip);
-            update.page.set_needs_attention(update.exited);
-            if Some(update.page.as_ptr()) == selected {
-                self.window.set_title(Some(&spec.text));
-            }
-        }
-        if session_changed {
-            self.mark_dirty();
         }
     }
 
@@ -1504,78 +1340,6 @@ impl TabManager {
     }
 }
 
-pub struct RestoredSession {
-    pub model: TabModel,
-    pub pane_cwds: Vec<HashMap<PaneId, PathBuf>>,
-}
-
-/// Construye el modelo y los cwd por panel desde una sesión guardada.
-pub fn restored_session(
-    snapshot: &termust_store::SessionSnapshot,
-    home: &Path,
-) -> Result<RestoredSession, String> {
-    let mut tabs = Vec::with_capacity(snapshot.tabs.len());
-    let mut pane_cwds = Vec::with_capacity(snapshot.tabs.len());
-    for tab in &snapshot.tabs {
-        let mut cwds = HashMap::new();
-        for pane in &tab.panes {
-            let cwd = if pane.cwd.is_dir() {
-                pane.cwd.clone()
-            } else {
-                home.to_path_buf()
-            };
-            cwds.insert(pane.id, cwd);
-        }
-        let active_cwd = cwds
-            .get(&tab.active_pane)
-            .cloned()
-            .unwrap_or_else(|| home.to_path_buf());
-        tabs.push(termust_core::tabs::RestoreTab {
-            layout: tab.layout.clone(),
-            active_pane: tab.active_pane,
-            cwd: active_cwd,
-            title_override: tab.title_override.clone(),
-            last_osc_title: tab.last_osc_title.clone(),
-            theme_id: tab.theme_id.clone(),
-        });
-        pane_cwds.push(cwds);
-    }
-    let model = TabModel::restore(tabs, snapshot.active_tab).map_err(|error| {
-        i18n::tr_args(
-            "invalid session: {error:?}",
-            &[("error", &format!("{error:?}"))],
-        )
-    })?;
-    Ok(RestoredSession { model, pane_cwds })
-}
-
-fn schedule_positions(positions: Vec<(gtk::Paned, f64)>) {
-    if positions.is_empty() {
-        return;
-    }
-    glib::idle_add_local_once(move || apply_positions(positions, 8));
-}
-
-fn apply_positions(positions: Vec<(gtk::Paned, f64)>, attempts: u8) {
-    let mut pending = Vec::new();
-    for (paned, ratio) in positions {
-        let extent = match paned.orientation() {
-            gtk::Orientation::Horizontal => paned.width(),
-            _ => paned.height(),
-        };
-        if extent > 10 {
-            paned.set_position((extent as f64 * ratio).round() as i32);
-        } else if attempts > 0 {
-            pending.push((paned, ratio));
-        }
-    }
-    if !pending.is_empty() {
-        glib::timeout_add_local_once(Duration::from_millis(30), move || {
-            apply_positions(pending, attempts - 1)
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1678,15 +1442,6 @@ mod tests {
         assert!(restored_session(&snapshot, &dir).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
-}
-
-/// Líneas de scrollback por panel para respetar 64 MB globales. La medición
-/// real con la grilla de alacritty da ≈4 KB/línea (capacidad redondeada a
-/// potencias de dos), así que el presupuesto usa 4 KB.
-pub fn scrollback_lines(panes: usize) -> usize {
-    const BUDGET: usize = 64 * 1024 * 1024;
-    const BYTES_PER_LINE: usize = 4 * 1024;
-    (BUDGET / (BYTES_PER_LINE * panes.max(1))).clamp(500, 2_000)
 }
 
 #[cfg(test)]

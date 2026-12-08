@@ -13,74 +13,23 @@ use std::time::Duration;
 use termust_syntax::{
     Document, FoldRegion, HighlightKind, Language, LoadMode, OutlineItem, Parsed,
 };
-use termust_text_render::Theme;
 
 use crate::i18n;
 use crate::markdown::MarkdownPreview;
+
+mod colors;
+mod lines;
+
+use colors::create_tags;
+pub use colors::ViewerColors;
+use lines::line_byte_col;
+#[cfg(test)]
+use lines::line_starts;
 
 enum EditorError {
     Missing,
     Invalid(String),
     Spawn(String),
-}
-
-/// Colores del resaltado derivados del tema del terminal.
-#[derive(Clone, Debug)]
-pub struct ViewerColors {
-    keyword: String,
-    string: String,
-    comment: String,
-    function: String,
-    type_: String,
-    number: String,
-    constant: String,
-    property: String,
-    variable: String,
-    operator: String,
-    punctuation: String,
-    escape: String,
-    attribute: String,
-}
-
-impl ViewerColors {
-    pub fn from_theme(theme: &Theme) -> Self {
-        let hex =
-            |rgb: termust_core::terminal::Rgb| format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b);
-        let blend = termust_core::theme::blend;
-        Self {
-            keyword: hex(theme.palette[4]),
-            string: hex(theme.palette[2]),
-            comment: hex(blend(theme.bg, theme.fg, 0.55)),
-            function: hex(theme.palette[5]),
-            type_: hex(theme.palette[6]),
-            number: hex(theme.palette[3]),
-            constant: hex(theme.palette[5]),
-            property: hex(theme.palette[7]),
-            variable: hex(theme.fg),
-            operator: hex(theme.fg),
-            punctuation: hex(blend(theme.bg, theme.fg, 0.65)),
-            escape: hex(theme.palette[3]),
-            attribute: hex(theme.palette[6]),
-        }
-    }
-
-    fn color(&self, kind: HighlightKind) -> &str {
-        match kind {
-            HighlightKind::Keyword => &self.keyword,
-            HighlightKind::String => &self.string,
-            HighlightKind::Comment => &self.comment,
-            HighlightKind::Function => &self.function,
-            HighlightKind::Type => &self.type_,
-            HighlightKind::Number => &self.number,
-            HighlightKind::Constant => &self.constant,
-            HighlightKind::Property => &self.property,
-            HighlightKind::Variable => &self.variable,
-            HighlightKind::Operator => &self.operator,
-            HighlightKind::Punctuation => &self.punctuation,
-            HighlightKind::Escape => &self.escape,
-            HighlightKind::Attribute => &self.attribute,
-        }
-    }
 }
 
 struct ViewerState {
@@ -1197,67 +1146,6 @@ impl Viewer {
             }
         });
     }
-}
-
-fn create_tags(
-    buffer: &gtk::TextBuffer,
-    colors: &ViewerColors,
-) -> HashMap<HighlightKind, gtk::TextTag> {
-    use HighlightKind as K;
-    let mut tags = HashMap::new();
-    for kind in [
-        K::Keyword,
-        K::String,
-        K::Comment,
-        K::Function,
-        K::Type,
-        K::Number,
-        K::Constant,
-        K::Property,
-        K::Variable,
-        K::Operator,
-        K::Punctuation,
-        K::Escape,
-        K::Attribute,
-    ] {
-        let tag = gtk::TextTag::builder()
-            .name(format!("termust-syntax-{kind:?}"))
-            .build();
-        tag.set_foreground(Some(colors.color(kind)));
-        if kind == K::Comment {
-            tag.set_style(gtk::pango::Style::Italic);
-        }
-        if kind == K::Keyword {
-            tag.set_weight(600);
-        }
-        buffer.tag_table().add(&tag);
-        tags.insert(kind, tag);
-    }
-    tags
-}
-
-#[cfg(test)]
-fn line_starts(content: &str) -> Vec<usize> {
-    let mut starts = vec![0];
-    for (index, byte) in content.bytes().enumerate() {
-        if byte == b'\n' {
-            starts.push(index + 1);
-        }
-    }
-    starts
-}
-
-fn line_of_byte(starts: &[usize], byte: usize) -> usize {
-    match starts.binary_search(&byte) {
-        Ok(index) => index,
-        Err(index) => index.saturating_sub(1),
-    }
-}
-
-/// Línea y columna **en bytes** (lo que espera `iter_at_line_index`).
-fn line_byte_col(starts: &[usize], byte: usize) -> (usize, usize) {
-    let line = line_of_byte(starts, byte);
-    (line, byte.saturating_sub(starts[line]))
 }
 
 #[cfg(test)]

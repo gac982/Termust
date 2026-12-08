@@ -2,6 +2,7 @@
 // llamadas a propósito.
 #![cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 
+mod actions;
 mod appearance;
 mod backup;
 mod diff_render;
@@ -11,36 +12,50 @@ mod git_async;
 mod git_host;
 mod git_panel;
 mod history;
+mod history_ui;
 mod i18n;
+mod key_dispatch;
 mod markdown;
+mod metrics;
 mod preferences;
 mod remotes;
 #[cfg(feature = "test-hooks")]
 mod screenshot;
+mod session_sync;
+mod settings;
 mod shortcuts;
 mod tab_sidebar;
 mod tabs;
 mod viewer;
+mod window;
 mod work_area;
 
+use actions::update_agent_bar;
 use appearance::{Appearance, AUTO_THEME};
 use git_panel::GitPanel;
 use gtk::gdk;
 use gtk::glib;
 use gtk4 as gtk;
+use history_ui::open_history;
+use key_dispatch::{map_key, viewer_key, ViewerKey};
 use libadwaita::prelude::*;
 use libadwaita::{Application, ApplicationWindow, HeaderBar, ToolbarView};
+#[cfg(feature = "test-hooks")]
+use metrics::{cpu_percent_between, file_hash, process_cpu_ticks, pss_kb, rss_kb};
 use preferences::PreferencesController;
+use session_sync::SessionSaver;
+use settings::{gsettings_with_key, restore_preference, setting_bool};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::Duration;
 use tab_sidebar::TabSidebar;
 use tabs::TabManager;
+use termust_agents::AgentCatalog;
 #[cfg(feature = "test-hooks")]
 use termust_agents::AgentState;
-use termust_agents::{AgentCatalog, AgentStatus};
+#[cfg(feature = "test-hooks")]
+use termust_agents::AgentStatus;
 use termust_core::history::{HistoryEntry, HistoryIndex, HistorySource};
 use termust_core::keymap::{Action, Focus, Key as CoreKey, KeyEvent, Mods};
 #[cfg(feature = "test-hooks")]
@@ -48,6 +63,7 @@ use termust_core::tabs::Direction;
 use termust_core::tabs::{Preset, SplitOrientation};
 use termust_pty_unix::UnixPtySpawner;
 use viewer::{Viewer, ViewerColors};
+use window::{install_css, show_about, show_error};
 
 fn main() -> glib::ExitCode {
     // ADR-003: Cairo es el renderer de v1. GSK con GL agrega ~22 MB PSS a una
@@ -3995,290 +4011,4 @@ fn initial_tabs() -> usize {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1)
         .clamp(1, 64)
-}
-
-const APP_CSS: &str = include_str!("../../data/termust.css");
-
-fn install_css() {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(APP_CSS);
-    if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
-}
-
-pub(crate) fn map_key(key: gdk::Key) -> Option<CoreKey> {
-    let mapped = match key {
-        gdk::Key::Return | gdk::Key::KP_Enter => CoreKey::Enter,
-        gdk::Key::Tab | gdk::Key::KP_Tab | gdk::Key::ISO_Left_Tab => CoreKey::Tab,
-        gdk::Key::Escape => CoreKey::Escape,
-        gdk::Key::Up => CoreKey::Up,
-        gdk::Key::Down => CoreKey::Down,
-        gdk::Key::Left => CoreKey::Left,
-        gdk::Key::Right => CoreKey::Right,
-        gdk::Key::Page_Up => CoreKey::PageUp,
-        gdk::Key::Page_Down => CoreKey::PageDown,
-        gdk::Key::Home => CoreKey::Home,
-        gdk::Key::End => CoreKey::End,
-        gdk::Key::F1 => CoreKey::F(1),
-        gdk::Key::F2 => CoreKey::F(2),
-        gdk::Key::F3 => CoreKey::F(3),
-        gdk::Key::F4 => CoreKey::F(4),
-        gdk::Key::F5 => CoreKey::F(5),
-        gdk::Key::F6 => CoreKey::F(6),
-        gdk::Key::F7 => CoreKey::F(7),
-        gdk::Key::F8 => CoreKey::F(8),
-        gdk::Key::F9 => CoreKey::F(9),
-        gdk::Key::F10 => CoreKey::F(10),
-        gdk::Key::F11 => CoreKey::F(11),
-        gdk::Key::F12 => CoreKey::F(12),
-        _ => CoreKey::Char(key.to_unicode()?),
-    };
-    Some(mapped)
-}
-
-fn show_error(toolbar: &ToolbarView, message: &str) {
-    let page = libadwaita::StatusPage::builder()
-        .icon_name("dialog-error-symbolic")
-        .title(i18n::tr("Could not start the terminal"))
-        .description(message)
-        .build();
-    toolbar.set_content(Some(&page));
-}
-
-fn restore_preference() -> bool {
-    setting_bool("restore-session", true)
-}
-
-fn gsettings_with_key(key: &str) -> Option<gtk::gio::Settings> {
-    let source = gtk::gio::SettingsSchemaSource::default()?;
-    let schema = source.lookup(termust_core::APP_ID, true)?;
-    schema
-        .has_key(key)
-        .then(|| gtk::gio::Settings::new(termust_core::APP_ID))
-}
-
-fn setting_bool(key: &str, default: bool) -> bool {
-    gsettings_with_key(key)
-        .map(|settings| settings.boolean(key))
-        .unwrap_or(default)
-}
-
-#[derive(Clone)]
-struct SessionSaver {
-    tx: mpsc::Sender<termust_store::SessionSnapshot>,
-}
-
-impl SessionSaver {
-    fn start(path: PathBuf) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-session".into())
-            .spawn(move || {
-                for snapshot in rx {
-                    if let Err(e) = termust_store::save_snapshot(&path, &snapshot) {
-                        eprintln!("termust: no se pudo guardar la sesión: {e}");
-                    }
-                }
-            });
-        Self { tx }
-    }
-
-    fn schedule(&self, snapshot: termust_store::SessionSnapshot) {
-        let _ = self.tx.send(snapshot);
-    }
-}
-
-fn open_history(
-    manager: &Rc<RefCell<TabManager>>,
-    history: &Rc<history::HistoryController>,
-    toast: &libadwaita::ToastOverlay,
-) {
-    let anchor = {
-        let Ok(manager) = manager.try_borrow() else {
-            return;
-        };
-        manager.active_view().map(|view| view.widget().clone())
-    };
-    let Some(anchor) = anchor else {
-        return;
-    };
-    let panes = manager
-        .try_borrow()
-        .map(|manager| manager.active_tab_panes().into_iter().collect())
-        .unwrap_or_default();
-    let manager_insert = manager.clone();
-    let toast = toast.clone();
-    let insert: Rc<dyn Fn(String)> = Rc::new(move |text| {
-        let Ok(manager) = manager_insert.try_borrow() else {
-            return;
-        };
-        let Some(view) = manager.active_view() else {
-            return;
-        };
-        let bracketed = view.bracketed_paste();
-        match termust_core::history::insertion_payload(&text, bracketed) {
-            Ok(bytes) => {
-                view.write_input(&bytes);
-                view.grab_focus();
-            }
-            Err(_) => {
-                toast.add_toast(libadwaita::Toast::new(&i18n::tr(
-                    "The command is multiline and the shell does not support bracketed paste.",
-                )));
-            }
-        }
-    });
-    history.open_for(&anchor, insert, panes);
-}
-
-#[cfg(feature = "test-hooks")]
-fn rss_kb() -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status.lines().find_map(|line| {
-                let value = line.strip_prefix("VmRSS:")?;
-                value.split_whitespace().next()?.parse().ok()
-            })
-        })
-        .unwrap_or(0)
-}
-
-#[cfg(feature = "test-hooks")]
-fn file_hash(path: &std::path::Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let bytes = std::fs::read(path).unwrap_or_default();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn update_agent_bar(
-    bar: &gtk::Box,
-    icon: &gtk::Image,
-    name: &gtk::Label,
-    task: &gtk::Label,
-    dot: &gtk::Label,
-    agent: Option<&AgentStatus>,
-) {
-    let Some(agent) = agent else {
-        bar.set_visible(false);
-        return;
-    };
-    bar.set_visible(true);
-    icon.set_icon_name(Some(&agent.icon));
-    if icon.icon_name().is_none() {
-        icon.set_icon_name(Some("avatar-default-symbolic"));
-    }
-    name.set_text(&agent.display_name);
-    task.set_text(&agent.task);
-    task.set_tooltip_text(Some(&agent.task));
-    dot.set_tooltip_text(Some(&agent.state.label()));
-    dot.set_css_classes(&["termust-agent-dot", agent.state.css_class()]);
-}
-
-#[cfg(feature = "test-hooks")]
-fn pss_kb() -> u64 {
-    let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
-        return 0;
-    };
-    text.lines()
-        .find_map(|line| {
-            let value = line.strip_prefix("Pss:")?;
-            value.split_whitespace().next()?.parse().ok()
-        })
-        .unwrap_or(0)
-}
-
-#[cfg(feature = "test-hooks")]
-fn cpu_percent_between(before: u64, elapsed: std::time::Duration) -> f64 {
-    let seconds = elapsed.as_secs_f64().max(0.001);
-    let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-    (process_cpu_ticks().saturating_sub(before) as f64 / ticks_per_second) / seconds * 100.0
-}
-
-#[cfg(feature = "test-hooks")]
-fn process_cpu_ticks() -> u64 {
-    let Ok(text) = std::fs::read_to_string("/proc/self/stat") else {
-        return 0;
-    };
-    let Some((_, rest)) = text.split_once(')') else {
-        return 0;
-    };
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    if fields.len() < 13 {
-        return 0;
-    }
-    let utime: u64 = fields[11].parse().unwrap_or(0);
-    let stime: u64 = fields[12].parse().unwrap_or(0);
-    utime + stime
-}
-
-fn show_about(window: &ApplicationWindow) {
-    let dialog = libadwaita::AboutDialog::new();
-    dialog.set_application_name("Termust");
-    dialog.set_application_icon(termust_core::APP_ID);
-    dialog.set_version(env!("CARGO_PKG_VERSION"));
-    dialog.set_developer_name("Termust");
-    dialog.set_developers(&["Termust"]);
-    dialog.set_license_type(gtk::License::Gpl30);
-    dialog.set_website("https://github.com/gac982/Termust");
-    dialog.add_link(&i18n::tr("Website"), "https://github.com/gac982/Termust");
-    dialog.add_link(
-        &i18n::tr("Report an issue"),
-        "https://github.com/gac982/Termust/issues",
-    );
-    dialog.present(Some(window));
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ViewerKey {
-    Close,
-    Search,
-    Pass,
-}
-
-/// La columna del visor no es modal: solo consume Escape y Ctrl+F en Archivo.
-/// El resto de las teclas sigue hasta los atajos de la aplicación (F9 incluido).
-fn viewer_key(is_open: bool, showing_file_page: bool, key: gdk::Key, ctrl: bool) -> ViewerKey {
-    if !is_open {
-        return ViewerKey::Pass;
-    }
-    if key == gdk::Key::Escape {
-        return ViewerKey::Close;
-    }
-    let search = ctrl
-        && key
-            .to_unicode()
-            .map(|ch| ch.eq_ignore_ascii_case(&'f'))
-            .unwrap_or(false);
-    if search && showing_file_page {
-        return ViewerKey::Search;
-    }
-    ViewerKey::Pass
-}
-
-#[cfg(test)]
-mod key_gating {
-    use super::*;
-
-    #[test]
-    fn open_viewer_does_not_swallow_app_shortcuts() {
-        assert_eq!(viewer_key(true, true, gdk::Key::F9, false), ViewerKey::Pass);
-        assert_eq!(
-            viewer_key(true, true, gdk::Key::Escape, false),
-            ViewerKey::Close
-        );
-        assert_eq!(viewer_key(true, true, gdk::Key::f, true), ViewerKey::Search);
-        assert_eq!(viewer_key(true, false, gdk::Key::f, true), ViewerKey::Pass);
-        assert_eq!(
-            viewer_key(false, true, gdk::Key::Escape, false),
-            ViewerKey::Pass
-        );
-    }
 }
