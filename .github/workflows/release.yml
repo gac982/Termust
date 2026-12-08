@@ -79,10 +79,25 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf repo
+          set +e
           flatpak-builder --repo=repo --disable-rofiles-fuse \
             --install-deps-from=flathub --subject="Built from ${GITHUB_SHA:-local}" \
             --force-clean --default-branch=master --arch=x86_64 \
-            --state-dir=.flatpak-builder build-dir flatpak/io.github.gac982.Termust.yml
+            --state-dir=.flatpak-builder build-dir flatpak/io.github.gac982.Termust.yml \
+            2>&1 | tee /tmp/flatpak-build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo '### Flatpak build failed'
+              echo '```'
+              tail -100 /tmp/flatpak-build.log
+              echo '```'
+              free -m || true
+              df -h || true
+              dmesg | tail -30 || true
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$code"
+          fi
           flatpak build-bundle repo "termust-${VERSION}.flatpak" io.github.gac982.Termust
 
       - name: Generate SBOM, key and checksums
