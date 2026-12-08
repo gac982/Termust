@@ -419,11 +419,14 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
     viewer.set_diff_page(diff_view.widget());
     {
         let viewer = Rc::downgrade(&viewer);
-        let theme_appearance = appearance.clone();
+        let theme_appearance = Rc::downgrade(&appearance);
         appearance.on_change(move || {
+            let Some(appearance) = theme_appearance.upgrade() else {
+                return;
+            };
             if let Some(viewer) = viewer.upgrade() {
                 viewer.apply_colors(&viewer::ViewerColors::from_theme(
-                    &theme_appearance.render_theme(None),
+                    &appearance.render_theme(None),
                 ));
             }
         });
