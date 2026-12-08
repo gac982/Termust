@@ -225,7 +225,7 @@ pub fn push(
 
 fn finish_push(output: Output) -> Result<String, String> {
     if output.status.success() {
-        return Ok("Push completado".into());
+        return Ok(i18n::tr("Push completed"));
     }
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     let failure = map_push_error(&stderr);

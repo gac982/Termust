@@ -9,5 +9,5 @@ publish = false
 [dependencies]
 termust-i18n.workspace = true
 termust-core.workspace = true
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true

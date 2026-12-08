@@ -1,5 +1,6 @@
 //! Remotes y push de git: validación de transportes y construcción de argv.
 
+#![forbid(unsafe_code)]
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -421,16 +422,6 @@ pub fn parse_remotes(stdout: &str) -> Vec<Remote> {
         }
     }
     remotes
-}
-
-/// Runner inyectable: la app lo implementa sobre el `git` del host.
-pub trait RemoteRunner: Send + Sync {
-    fn run(
-        &self,
-        cwd: &Path,
-        args: &[OsString],
-        env: &[(OsString, OsString)],
-    ) -> Result<std::process::Output, RemoteError>;
 }
 
 #[cfg(test)]

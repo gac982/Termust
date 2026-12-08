@@ -1,12 +1,6 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repo root")
-}
+use std::path::Path;
+use termust_conformance::repo_root;
 
 fn parse_po(path: &Path) -> BTreeMap<String, String> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("falta {}", path.display()));

@@ -1354,8 +1354,11 @@ impl TabManager {
         let tab_view = manager.borrow().tab_view.clone();
 
         {
-            let manager = manager.clone();
+            let manager = Rc::downgrade(manager);
             tab_view.connect_close_page(move |view, page| {
+                let Some(manager) = manager.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
                 let (needs, window, already) = {
                     let Ok(manager) = manager.try_borrow() else {
                         return glib::Propagation::Proceed;
@@ -1403,9 +1406,11 @@ impl TabManager {
         }
 
         {
-            let manager = manager.clone();
+            let manager = Rc::downgrade(manager);
             tab_view.connect_page_detached(move |_, page, _| {
-                let manager = manager.clone();
+                let Some(manager) = manager.upgrade() else {
+                    return;
+                };
                 let page = page.clone();
                 glib::idle_add_local_once(move || {
                     if let Ok(mut manager) = manager.try_borrow_mut() {
@@ -1416,14 +1421,17 @@ impl TabManager {
         }
 
         {
-            let manager = manager.clone();
+            let manager = Rc::downgrade(manager);
             tab_view.connect_selected_page_notify(move |view| {
                 let Some(page) = view.selected_page() else {
                     return;
                 };
-                if let Ok(mut manager) = manager.try_borrow_mut() {
+                let Some(manager_rc) = manager.upgrade() else {
+                    return;
+                };
+                if let Ok(mut manager) = manager_rc.try_borrow_mut() {
                     manager.on_page_selected(&page);
-                }
+                };
             });
         }
 

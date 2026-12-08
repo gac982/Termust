@@ -174,14 +174,14 @@ pub fn color_class(entry: &FileEntry) -> &'static str {
 }
 
 /// Etiqueta accesible del tipo de entrada.
-pub fn type_label(entry: &FileEntry) -> &'static str {
+pub fn type_label(entry: &FileEntry) -> String {
     match entry.kind {
-        EntryKind::Dir => "Carpeta",
-        EntryKind::SymlinkToDir => "Enlace a carpeta",
-        EntryKind::SymlinkToFile => "Enlace a archivo",
-        EntryKind::BrokenSymlink => "Enlace roto",
-        EntryKind::File => "Archivo",
-        EntryKind::Other => "Otro",
+        EntryKind::Dir => termust_i18n::tr("Folder"),
+        EntryKind::SymlinkToDir => termust_i18n::tr("Folder link"),
+        EntryKind::SymlinkToFile => termust_i18n::tr("File link"),
+        EntryKind::BrokenSymlink => termust_i18n::tr("Broken link"),
+        EntryKind::File => termust_i18n::tr("File"),
+        EntryKind::Other => termust_i18n::tr("Other"),
     }
 }
 
@@ -399,6 +399,6 @@ mod tests {
         assert_eq!(color_class(get("foto.png")), "termust-image");
         assert_eq!(color_class(get("paquete.tar")), "termust-archive");
         assert_eq!(color_class(get("notas")), "termust-file");
-        assert_eq!(type_label(get("src")), "Carpeta");
+        assert_eq!(type_label(get("src")), "Folder");
     }
 }

@@ -5,7 +5,7 @@
 [[theme]]
 id = "termust-dark"
 name = "Termust Dark"
-source = "Termust (MIT)"
+source = "Termust (GPL-3.0-or-later)"
 variant = "dark"
 fg = "#e6e6e6"
 bg = "#1b1e24"

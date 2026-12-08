@@ -16,22 +16,19 @@
     <category>System</category>
     <category>Development</category>
     <category>Utility</category>
+    <category>TerminalEmulator</category>
   </categories>
   <url type="homepage">https://github.com/gac982/Termust</url>
   <url type="bugtracker">https://github.com/gac982/Termust/issues</url>
   <url type="vcs-browser">https://github.com/gac982/Termust</url>
-  <requires>
+  <recommends>
     <control>keyboard</control>
     <control>pointing</control>
     <display_length compare="ge">768</display_length>
-  </requires>
+  </recommends>
   <launchable type="desktop-id">io.github.gac982.Termust.desktop</launchable>
   <translation type="gettext">termust</translation>
   <content_rating type="oars-1.1"/>
-  <kudos>
-    <kudo>HiDpiIcon</kudo>
-    <kudo>ModernToolkit</kudo>
-  </kudos>
   <screenshots>
     <screenshot type="default">
       <image>https://raw.githubusercontent.com/gac982/Termust/v1.6.1/data/screenshots/terminal.png</image>
@@ -47,8 +44,16 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="1.6.1" date="2026-12-06"/>
-    <release version="1.6.0" date="2026-11-27"/>
+    <release version="1.6.1" date="2026-12-06">
+      <description>
+        <p>Fixes tab overview window controls and keeps the session cwd when a path contains a percent sign.</p>
+      </description>
+    </release>
+    <release version="1.6.0" date="2026-11-27">
+      <description>
+        <p>Adds the tab overview, per-tab history and the file panel in the active tab directory.</p>
+      </description>
+    </release>
     <release version="1.5.0" date="2026-11-27"/>
     <release version="1.4.0" date="2026-11-25"/>
     <release version="1.3.3" date="2026-11-24"/>

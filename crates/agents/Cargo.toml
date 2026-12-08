@@ -7,8 +7,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+termust-core.workspace = true
 termust-i18n.workspace = true
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 toml.workspace = true
 regex.workspace = true
 

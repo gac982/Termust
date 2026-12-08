@@ -8,4 +8,6 @@ Terminal=false
 Type=Application
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;console;rust;
+Keywords[es]=terminal;consola;shell;rust;
 StartupNotify=true
+StartupWMClass=io.github.gac982.Termust

@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Sin permisos por defecto: solo lectura del repo.
+permissions: {}
+
+jobs:
+  checks:
+    name: Format, i18n and metadata
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt
+
+      - name: Install check tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gettext desktop-file-utils libglib2.0-bin appstream
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: i18n and metadata
+        run: |
+          python3 scripts/check-i18n.py
+          msgfmt --check -o /dev/null data/i18n/es.po
+          desktop-file-validate data/io.github.gac982.Termust.desktop
+          glib-compile-schemas --strict --dry-run data/
+          appstreamcli validate --no-net data/io.github.gac982.Termust.metainfo.xml
+
+  flatpak:
+    name: Build Flatpak
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51@sha256:c9ef2bd7f2458a5c9066ad991017f3b7545f8ba6cffdac262f0785f952ff682f
+      options: --privileged
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install Rust SDK extension
+        run: |
+          flatpak remote-add --if-not-exists flathub \
+            https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y flathub \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+
+      - name: Prepare Flatpak sources
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ./scripts/flatpak-src.sh
+
+      - name: Build Flatpak
+        uses: flatpak/flatpak-github-actions/flatpak-builder@0fadf5d65cdfbdb9c94c7a2f3637c41206cc1a70 # v6
+        with:
+          bundle: termust-ci.flatpak
+          manifest-path: flatpak/io.github.gac982.Termust.yml
+          cache-key: flatpak-ci-${{ hashFiles('Cargo.lock') }}

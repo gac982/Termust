@@ -1,11 +1,4 @@
-use std::path::{Path, PathBuf};
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repo root")
-}
+use termust_conformance::repo_root;
 
 const APP_ID: &str = "io.github.gac982.Termust";
 

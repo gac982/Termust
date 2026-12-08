@@ -1,5 +1,6 @@
 //! Adaptador del motor VT sobre `alacritty_terminal`.
 
+#![forbid(unsafe_code)]
 mod osc;
 
 pub use osc::{OscEvent, OscScanner, PromptMark};

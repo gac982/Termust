@@ -4,17 +4,17 @@ tabbar tab {
   padding: 0 8px;
   border: none;
   border-radius: 6px;
-  background-color: alpha(currentColor, 0.08);
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
   box-shadow: none;
 }
 
 tabbar tab:hover {
-  background-color: alpha(currentColor, 0.14);
+  background-color: color-mix(in srgb, currentColor 14%, transparent);
 }
 
 tabbar tab:selected {
-  background-color: alpha(@accent_bg_color, 0.45);
-  color: @accent_fg_color;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 45%, transparent);
+  color: var(--accent-fg-color);
 }
 
 tabbar tab > label {
@@ -27,9 +27,9 @@ tabbar separator {
 }
 
 .termust-multi-pane .termust-pane:focus {
-  outline: 1px solid alpha(@accent_bg_color, 0.7);
+  outline: 1px solid color-mix(in srgb, var(--accent-bg-color) 70%, transparent);
   outline-offset: -1px;
-  box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.30);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 30%, transparent);
 }
 
 /* Con transparencia el fondo de la ventana y del panel deben dejar pasar el
@@ -39,16 +39,16 @@ window.termust-transparent {
 }
 
 window.termust-transparent headerbar {
-  background-color: @headerbar_bg_color;
+  background-color: var(--headerbar-bg-color);
 }
 
 window.termust-transparent .termust-files,
 window.termust-transparent .termust-tab-sidebar {
-  background-color: @window_bg_color;
+  background-color: var(--window-bg-color);
 }
 
 window.termust-transparent .termust-agent-bar {
-  background-color: @headerbar_bg_color;
+  background-color: var(--headerbar-bg-color);
 }
 
 window.termust-transparent .termust-pane,
@@ -58,31 +58,31 @@ window.termust-transparent paned > separator {
 
 /* Panel de archivos: color por tipo de archivo (simbólico, 16 px). */
 .termust-files image.termust-folder {
-  color: #3584e4;
+  color: var(--accent-color);
 }
 
 .termust-files image.termust-code {
-  color: #26a269;
+  color: var(--success-color);
 }
 
 .termust-files image.termust-image {
-  color: #c061cb;
+  color: var(--accent-purple);
 }
 
 .termust-files image.termust-archive {
-  color: #e5a50a;
+  color: var(--warning-color);
 }
 
 .termust-files image.termust-binary {
-  color: #e01b24;
+  color: var(--error-color);
 }
 
 .termust-files image.termust-broken {
-  color: #e5a50a;
+  color: var(--warning-color);
 }
 
 .termust-files image.termust-file {
-  color: @window_fg_color;
+  color: var(--window-fg-color);
 }
 
 .termust-files label.termust-dir {
@@ -91,16 +91,16 @@ window.termust-transparent paned > separator {
 
 /* Visor de solo lectura. */
 .termust-viewer {
-  background-color: @window_bg_color;
+  background-color: var(--window-bg-color);
 }
 
 .termust-viewer .termust-gutter {
-  background-color: @window_bg_color;
-  border-right: 1px solid alpha(currentColor, 0.10);
+  background-color: var(--window-bg-color);
+  border-right: 1px solid color-mix(in srgb, currentColor 10%, transparent);
 }
 
 .termust-viewer textview {
-  background-color: @view_bg_color;
+  background-color: var(--view-bg-color);
 }
 
 .termust-viewer textview text {
@@ -109,57 +109,57 @@ window.termust-transparent paned > separator {
 
 /* Panel de git. */
 .termust-git {
-  background-color: @window_bg_color;
+  background-color: var(--window-bg-color);
 }
 
 .termust-git textview {
-  background-color: @view_bg_color;
+  background-color: var(--view-bg-color);
 }
 
 .termust-git .termust-git-added {
-  color: #26a269;
+  color: var(--success-color);
 }
 
 .termust-git .termust-git-modified {
-  color: #1c71d8;
+  color: var(--accent-color);
 }
 
 .termust-git .termust-git-deleted {
-  color: #c01c28;
+  color: var(--error-color);
 }
 
 .termust-git .termust-git-conflict {
-  color: #e5a50a;
+  color: var(--warning-color);
 }
 
 /* Barra de agentes. */
 .termust-agent-bar {
-  border-top: 1px solid alpha(currentColor, 0.10);
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
 }
 
 .termust-agent-active {
-  color: #26a269;
+  color: var(--success-color);
 }
 
 .termust-agent-idle {
-  color: #e5a50a;
+  color: var(--warning-color);
 }
 
 .termust-agent-waiting {
-  color: #1c71d8;
+  color: var(--accent-color);
 }
 
 .termust-agent-exited {
-  color: #c01c28;
+  color: var(--error-color);
 }
 
 /* Vista renderizada de Markdown. */
 .termust-markdown {
-  background-color: @view_bg_color;
+  background-color: var(--view-bg-color);
 }
 
 .termust-markdown textview {
-  background-color: @view_bg_color;
+  background-color: var(--view-bg-color);
 }
 
 .termust-markdown textview text {
@@ -167,11 +167,11 @@ window.termust-transparent paned > separator {
 }
 
 .termust-md-table {
-  border: 1px solid alpha(currentColor, 0.12);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   border-radius: 6px;
 }
 
 .termust-md-table label.termust-md-th {
   font-weight: 700;
-  background-color: alpha(currentColor, 0.06);
+  background-color: color-mix(in srgb, currentColor 6%, transparent);
 }

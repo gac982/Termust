@@ -112,7 +112,7 @@ impl PreferencesController {
             .build();
         let opacity_row = ActionRow::builder()
             .title(i18n::tr("Background transparency"))
-            .subtitle(i18n::tr("Terminal background only; no blur"))
+            .subtitle(i18n::tr(&i18n::tr("Terminal background only; no blur")))
             .build();
         let opacity_scale = gtk::Scale::with_range(
             gtk::Orientation::Horizontal,
@@ -384,11 +384,12 @@ impl PreferencesController {
             .set_value(self.appearance.opacity() as f64);
         let high = self.appearance.high_contrast();
         self.opacity_scale.set_sensitive(!high);
-        self.opacity_row.set_subtitle(if high {
-            "Disabled by high contrast"
+        let opacity_subtitle = if high {
+            i18n::tr("Disabled by high contrast")
         } else {
-            "Terminal background only; no blur"
-        });
+            i18n::tr("Terminal background only; no blur")
+        };
+        self.opacity_row.set_subtitle(&opacity_subtitle);
         let family = self.appearance.font_family();
         let font_index = self
             .font_ids
@@ -407,15 +408,14 @@ impl PreferencesController {
 
         let theme = self.appearance.resolved_theme();
         let ratio = self.appearance.theme_contrast(&theme);
-        self.contrast_row.set_subtitle(&format!(
-            "{} · {ratio:.1}:1 {}",
-            theme.name,
-            if ratio + f64::EPSILON >= termust_core::theme::MIN_CONTRAST {
-                "✓"
-            } else {
-                "bajo el umbral"
-            }
-        ));
+        let threshold = i18n::tr("below the threshold");
+        let status = if ratio + f64::EPSILON >= termust_core::theme::MIN_CONTRAST {
+            "✓"
+        } else {
+            &threshold
+        };
+        self.contrast_row
+            .set_subtitle(&format!("{} · {ratio:.1}:1 {status}", theme.name));
         self.update_warning();
         self.updating.set(false);
     }

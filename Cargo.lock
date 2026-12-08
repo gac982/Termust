@@ -1388,6 +1388,7 @@ version = "1.6.1"
 dependencies = [
  "regex",
  "serde",
+ "termust-core",
  "termust-i18n",
  "toml",
 ]
@@ -1500,10 +1501,6 @@ dependencies = [
  "termust-term-engine",
  "termust-text-render",
 ]
-
-[[package]]
-name = "termust-render-gl"
-version = "1.6.1"
 
 [[package]]
 name = "termust-store"

@@ -91,7 +91,7 @@ impl TerminalView {
         area.set_accessible_role(gtk::AccessibleRole::TextBox);
         area.update_property(&[
             gtk::accessible::Property::Label("Terminal"),
-            gtk::accessible::Property::Description("Salida del terminal"),
+            gtk::accessible::Property::Description("Terminal output"),
             gtk::accessible::Property::ReadOnly(true),
         ]);
 

@@ -2,7 +2,7 @@
 set -eu
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
-VERSION="$(cargo metadata --locked --no-deps --format-version=1 | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["packages"][0]["version"])')"
+VERSION="$(cargo metadata --locked --no-deps --format-version=1 | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(p["version"] for p in d["packages"] if p["name"] == "termust-app"))')"
 APP_ID=io.github.gac982.Termust
 DIST="$ROOT/dist"
 mkdir -p "$DIST"

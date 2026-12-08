@@ -174,7 +174,10 @@ fn materialize_host_pty() -> Result<Option<HostPty>, HostError> {
     }
     if !host_bundle_runs(&bundle) {
         eprintln!(
-            "termust: no se pudo ejecutar el helper del PTY del host;              Ctrl+C/Ctrl+Z no funcionarán en el shell del host"
+            "termust: {}",
+            termust_i18n::tr(
+                "Could not run the host PTY helper; Ctrl+C/Ctrl+Z will not work in the host shell"
+            )
         );
         return Ok(None);
     }

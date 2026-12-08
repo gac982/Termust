@@ -184,7 +184,7 @@ mod tests {
     fn tab_label_prefers_directory_over_osc() {
         let mut m = TabModel::new("/home/u/repo");
         let id = m.active_id();
-        m.set_osc_title(id, "gustavo@host:~/repo");
+        m.set_osc_title(id, "user@host:~/repo");
         assert_eq!(tab_label(m.active(), None), "repo");
     }
 
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn shell_prefix_is_shortened() {
-        assert_eq!(shorten_shell_title("gustavo@host:~/repo"), "~/repo");
+        assert_eq!(shorten_shell_title("user@host:~/repo"), "~/repo");
         assert_eq!(shorten_shell_title("cargo test"), "cargo test");
         assert_eq!(shorten_shell_title("a@b:"), "a@b:");
     }

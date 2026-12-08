@@ -24,14 +24,20 @@ pub enum VaultError {
 impl std::fmt::Display for VaultError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            VaultError::Missing => write!(f, "No hay credencial para ese origen"),
+            VaultError::Missing => {
+                write!(f, "{}", termust_i18n::tr("No credential for that origin"))
+            }
             VaultError::Tampered => write!(
                 f,
                 "{}",
                 termust_i18n::tr("The credential is corrupted or was modified")
             ),
             VaultError::Invalid(message) => write!(f, "{message}"),
-            VaultError::Sql(message) => write!(f, "Error de base de datos: {message}"),
+            VaultError::Sql(message) => write!(
+                f,
+                "{}",
+                termust_i18n::tr_args("Database error: {error}", &[("error", message)])
+            ),
             VaultError::Io(message) => write!(f, "{message}"),
             VaultError::Crypto => write!(f, "{}", termust_i18n::tr("Cryptographic error")),
         }
@@ -72,9 +78,9 @@ impl MasterKey {
         let mut bytes = [0u8; KEY_LEN];
         for (index, chunk) in value.as_bytes().chunks(2).enumerate() {
             let text = std::str::from_utf8(chunk)
-                .map_err(|_| VaultError::Invalid("clave no hexadecimal".into()))?;
+                .map_err(|_| VaultError::Invalid(termust_i18n::tr("The key is not hexadecimal")))?;
             bytes[index] = u8::from_str_radix(text, 16)
-                .map_err(|_| VaultError::Invalid("clave no hexadecimal".into()))?;
+                .map_err(|_| VaultError::Invalid(termust_i18n::tr("The key is not hexadecimal")))?;
         }
         Ok(Self(bytes))
     }
@@ -109,7 +115,7 @@ impl Secret {
 
     pub fn as_str(&self) -> Result<&str, VaultError> {
         std::str::from_utf8(&self.0)
-            .map_err(|_| VaultError::Invalid("el secreto no es UTF-8".into()))
+            .map_err(|_| VaultError::Invalid(termust_i18n::tr("The secret is not UTF-8")))
     }
 }
 
@@ -308,7 +314,9 @@ impl Vault {
 /// t=3, p=1). El salt debe persistirse fuera de la bóveda.
 pub fn derive_key(passphrase: &str, salt: &[u8]) -> Result<MasterKey, VaultError> {
     if salt.len() < 8 {
-        return Err(VaultError::Invalid("salt demasiado corto".into()));
+        return Err(VaultError::Invalid(termust_i18n::tr(
+            "The salt is too short",
+        )));
     }
     let params = argon2::ParamsBuilder::new()
         .m_cost(64 * 1024)

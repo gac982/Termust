@@ -4,6 +4,7 @@
 //! unicode y espacios incluidos). Todas las operaciones son de solo lectura
 //! salvo stage/unstage/commit explícitos.
 
+#![forbid(unsafe_code)]
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -24,13 +25,24 @@ impl std::fmt::Display for GitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GitError::NotARepository(path) => {
-                write!(f, "No es un repositorio git: {}", path.display())
+                write!(
+                    f,
+                    "{}",
+                    termust_i18n::tr_args(
+                        "Not a git repository: {path}",
+                        &[("path", &path.display().to_string())],
+                    )
+                )
             }
             GitError::Io(message) => write!(f, "{message}"),
             GitError::Exit { code, stderr } => {
                 write!(f, "{} ({code:?}): {stderr}", termust_i18n::tr("git failed"))
             }
-            GitError::InvalidPath(path) => write!(f, "Ruta no permitida: {path}"),
+            GitError::InvalidPath(path) => write!(
+                f,
+                "{}",
+                termust_i18n::tr_args("Path not allowed: {path}", &[("path", path)])
+            ),
             GitError::EmptyMessage => {
                 write!(f, "{}", termust_i18n::tr("The commit message is empty"))
             }

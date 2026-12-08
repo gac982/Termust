@@ -65,11 +65,11 @@ impl std::fmt::Display for ThemeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ThemeError::Toml(e) => write!(f, "invalid TOML: {e}"),
-            ThemeError::Empty => write!(f, "el archivo no define temas"),
+            ThemeError::Empty => write!(f, "the file does not define themes"),
             ThemeError::InvalidColor(c) => write!(f, "invalid color: {c}"),
-            ThemeError::PaletteSize(n) => write!(f, "la paleta debe tener 16 colores, tiene {n}"),
-            ThemeError::DuplicateId(id) => write!(f, "id de tema duplicado: {id}"),
-            ThemeError::MissingName(id) => write!(f, "el tema {id} no tiene nombre"),
+            ThemeError::PaletteSize(n) => write!(f, "the palette must have 16 colors, got {n}"),
+            ThemeError::DuplicateId(id) => write!(f, "duplicate theme id: {id}"),
+            ThemeError::MissingName(id) => write!(f, "theme {id} has no name"),
         }
     }
 }

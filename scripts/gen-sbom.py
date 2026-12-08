@@ -21,7 +21,7 @@ app = next(pkg for pkg in meta["packages"] if pkg["name"] == "termust-app")
 version = app["version"]
 workspace = {pkg["id"] for pkg in meta["packages"] if pkg["source"] is None}
 # Crates internas que no forman parte del binario distribuido.
-excluded = {"termust-conformance", "termust-render-gl"}
+excluded = {"termust-conformance"}
 components = []
 for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
     if pkg["name"] in excluded:

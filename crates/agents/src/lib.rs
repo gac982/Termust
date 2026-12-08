@@ -1,10 +1,14 @@
 //! Detección de agentes por reglas TOML, estado y título de tarea.
 #![forbid(unsafe_code)]
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+const MAX_USER_RULES: usize = 64;
+const MAX_RULE_BYTES: u64 = 64 * 1024;
+const REGEX_SIZE_LIMIT: usize = 1024 * 1024;
 
 const OPENCODE: &str = include_str!("../../../data/agents/opencode.toml");
 const PI: &str = include_str!("../../../data/agents/pi.toml");
@@ -100,6 +104,19 @@ pub struct AgentStatus {
     pub state: AgentState,
 }
 
+fn config_dir_from(home: Option<&Path>, xdg: Option<&Path>) -> Option<PathBuf> {
+    if let Some(xdg) = xdg.filter(|path| !path.as_os_str().is_empty()) {
+        return Some(xdg.join("termust/agents"));
+    }
+    home.map(|home| home.join(".config/termust/agents"))
+}
+
+fn compile_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+}
+
 pub struct AgentCatalog {
     rules: Vec<CompiledRule>,
     pub errors: Vec<String>,
@@ -118,13 +135,22 @@ impl AgentCatalog {
     pub fn load() -> Self {
         let mut sources = vec![("<opencode>", OPENCODE), ("<pi>", PI), ("<agy>", AGY)];
         let mut owned: Vec<(String, String)> = Vec::new();
-        if let Some(home) = std::env::var_os("HOME") {
-            let dir = PathBuf::from(home).join(".config/termust/agents");
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        if let Some(dir) = config_dir_from(home.as_deref(), xdg.as_deref()) {
             if let Ok(entries) = std::fs::read_dir(&dir) {
-                let mut files: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+                let mut files: Vec<_> = entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+                    .collect();
                 files.sort();
+                files.truncate(MAX_USER_RULES);
                 for path in files {
-                    if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+                    let Ok(metadata) = path.metadata() else {
+                        continue;
+                    };
+                    if !metadata.is_file() || metadata.len() > MAX_RULE_BYTES {
                         continue;
                     }
                     if let Ok(text) = std::fs::read_to_string(&path) {
@@ -151,10 +177,19 @@ impl AgentCatalog {
                 }
             };
             if parsed.schema_version != 1 {
-                errors.push(format!("{name}: schema_version no soportado"));
+                errors.push(format!("{name}: unsupported schema_version"));
                 continue;
             }
-            let argv = match Regex::new(&parsed.match_argv_regex) {
+            let id = parsed.id.trim().to_string();
+            let display_name = parsed.display_name.trim().to_string();
+            if id.is_empty() || display_name.is_empty() || parsed.match_argv_regex.trim().is_empty()
+            {
+                errors.push(format!(
+                    "{name}: id, display_name and match_argv_regex are required"
+                ));
+                continue;
+            }
+            let argv = match compile_regex(&parsed.match_argv_regex) {
                 Ok(regex) => regex,
                 Err(error) => {
                     errors.push(format!("{name}: match_argv_regex: {error}"));
@@ -162,10 +197,11 @@ impl AgentCatalog {
                 }
             };
             let compile = |pattern: &Option<String>, field: &str| match pattern {
-                Some(pattern) => match Regex::new(pattern) {
+                Some(pattern) if !pattern.trim().is_empty() => match compile_regex(pattern) {
                     Ok(regex) => Ok(Some(regex)),
                     Err(error) => Err(format!("{name}: {field}: {error}")),
                 },
+                Some(_) => Err(format!("{name}: {field} is empty")),
                 None => Ok(None),
             };
             let title = match compile(&parsed.match_title_regex, "match_title_regex") {
@@ -189,10 +225,10 @@ impl AgentCatalog {
                     continue;
                 }
             };
-            rules.push(CompiledRule {
+            let compiled = CompiledRule {
                 rule: AgentRule {
-                    id: parsed.id,
-                    display_name: parsed.display_name,
+                    id,
+                    display_name,
                     icon: parsed.icon,
                     match_argv_regex: parsed.match_argv_regex,
                     match_title_regex: parsed.match_title_regex,
@@ -205,7 +241,15 @@ impl AgentCatalog {
                 title,
                 task,
                 waiting,
-            });
+            };
+            if let Some(index) = rules
+                .iter()
+                .position(|rule: &CompiledRule| rule.rule.id == compiled.rule.id)
+            {
+                rules[index] = compiled;
+            } else {
+                rules.push(compiled);
+            }
         }
         Self { rules, errors }
     }
@@ -270,9 +314,9 @@ impl AgentCatalog {
         for source in &rule.rule.title_sources {
             if source == "osc_title" {
                 if let Some(title) = input.title {
-                    let title = title.trim();
+                    let title = termust_core::title::sanitize(title);
                     if !title.is_empty() && title != input.cwd.to_string_lossy() {
-                        return title.to_string();
+                        return title;
                     }
                 }
             } else if source == "output_task_regex" {
@@ -350,6 +394,11 @@ mod tests {
                 .id,
             "opencode"
         );
+        assert_eq!(
+            catalog.detect(None, Some("Pi — main")).unwrap().rule.id,
+            "pi"
+        );
+        assert!(catalog.detect(None, Some("spider")).is_none());
     }
 
     #[test]
@@ -408,6 +457,65 @@ mod tests {
         let status = catalog.evaluate(rule, &input(cwd, &lines));
         assert_eq!(status.state, AgentState::WaitingInput);
         assert!(!status.state.is_green());
+        let allow = vec!["allow".to_string()];
+        assert_eq!(
+            catalog.evaluate(rule, &input(cwd, &allow)).state,
+            AgentState::Active
+        );
+        let allow_once = vec!["Allow once".to_string()];
+        assert_eq!(
+            catalog.evaluate(rule, &input(cwd, &allow_once)).state,
+            AgentState::WaitingInput
+        );
+    }
+
+    #[test]
+    fn user_rules_override_builtins_with_the_same_id() {
+        let user = "schema_version = 1\nid = \"opencode\"\ndisplay_name = \"OpenCode local\"\nmatch_argv_regex = \"local-opencode\"\n";
+        let catalog = AgentCatalog::from_sources(&[("<builtin>", OPENCODE), ("<user>", user)]);
+        let rule = catalog
+            .rules()
+            .find(|rule| rule.rule.id == "opencode")
+            .expect("opencode");
+        assert_eq!(rule.rule.display_name, "OpenCode local");
+        assert!(catalog.detect(Some("local-opencode"), None).is_some());
+        assert!(catalog.detect(Some("opencode"), None).is_none());
+    }
+
+    #[test]
+    fn empty_required_fields_are_rejected() {
+        let catalog = AgentCatalog::from_sources(&[(
+            "<empty>",
+            "schema_version = 1\nid = \"\"\ndisplay_name = \"\"\nmatch_argv_regex = \"\"\n",
+        )]);
+        assert!(catalog.rules().next().is_none());
+        assert!(!catalog.errors.is_empty());
+    }
+
+    #[test]
+    fn osc_title_is_sanitized() {
+        let catalog = catalog();
+        let rule = catalog.detect(Some("opencode"), None).unwrap();
+        let cwd = Path::new("/tmp");
+        let lines = vec![];
+        let mut input = input(cwd, &lines);
+        input.title = Some("a\u{202E}b\u{0007}c");
+        let status = catalog.evaluate(rule, &input);
+        assert_eq!(status.task, "abc");
+    }
+
+    #[test]
+    fn config_dir_respects_xdg_config_home() {
+        let home = Path::new("/home/u");
+        let xdg = Path::new("/tmp/xdg");
+        assert_eq!(
+            config_dir_from(Some(home), Some(xdg)),
+            Some(xdg.join("termust/agents"))
+        );
+        assert_eq!(
+            config_dir_from(Some(home), None),
+            Some(home.join(".config/termust/agents"))
+        );
     }
 
     #[test]

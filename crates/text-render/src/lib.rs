@@ -1,5 +1,6 @@
 //! Tipos y contrato del motor de texto compartido.
 
+#![forbid(unsafe_code)]
 use cairo::Context;
 use termust_core::terminal::{Color, Rgb, Snapshot};
 

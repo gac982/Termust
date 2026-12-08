@@ -1,5 +1,6 @@
 //! Renderer Cairo/Pango para la grilla del terminal.
 
+#![forbid(unsafe_code)]
 use std::collections::HashMap;
 
 use cairo::Context;

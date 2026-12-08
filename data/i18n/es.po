@@ -850,3 +850,48 @@ msgstr "No se pudo leer la clave del vault desde el keyring; no se regenera"
 
 msgid "Could not store the new vault key in the keyring"
 msgstr "No se pudo guardar la nueva clave del vault en el keyring"
+
+msgid "Broken link"
+msgstr "Enlace roto"
+
+msgid "Database error: {error}"
+msgstr "Error de base de datos: {error}"
+
+msgid "File link"
+msgstr "Enlace a archivo"
+
+msgid "Folder"
+msgstr "Carpeta"
+
+msgid "Folder link"
+msgstr "Enlace a carpeta"
+
+msgid "No credential for that origin"
+msgstr "No hay credencial para ese origen"
+
+msgid "Not a git repository: {path}"
+msgstr "No es un repositorio git: {path}"
+
+msgid "Other"
+msgstr "Otro"
+
+msgid "Path not allowed: {path}"
+msgstr "Ruta no permitida: {path}"
+
+msgid "Push completed"
+msgstr "Push completado"
+
+msgid "The key is not hexadecimal"
+msgstr "La clave no es hexadecimal"
+
+msgid "The salt is too short"
+msgstr "El salt es demasiado corto"
+
+msgid "The secret is not UTF-8"
+msgstr "El secreto no es UTF-8"
+
+msgid "below the threshold"
+msgstr "bajo el umbral"
+
+msgid "Could not run the host PTY helper; Ctrl+C/Ctrl+Z will not work in the host shell"
+msgstr "No se pudo ejecutar el helper del PTY del host; Ctrl+C/Ctrl+Z no funcionarán en el shell del host"

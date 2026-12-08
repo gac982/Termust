@@ -1,10 +1,10 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use termust_conformance::repo_root;
 
 const ADAPTERS: &[&str] = &[
     "termust-render-cairo",
-    "termust-render-gl",
     "termust-term-engine",
     "termust-pty-unix",
     "termust-fs-local",
@@ -16,13 +16,6 @@ const ADAPTERS: &[&str] = &[
     "termust-agents",
     "termust-syntax",
 ];
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repo root")
-}
 
 fn metadata() -> Value {
     let out = Command::new(env!("CARGO"))
@@ -132,7 +125,19 @@ fn adapters_do_not_depend_on_other_adapters() {
 #[test]
 fn pure_crates_forbid_unsafe() {
     let root = repo_root();
-    for dir in ["core", "ui", "store", "vault", "agents", "syntax"] {
+    for dir in [
+        "core",
+        "ui",
+        "store",
+        "vault",
+        "agents",
+        "syntax",
+        "git-local",
+        "git-remote",
+        "term-engine",
+        "text-render",
+        "render-cairo",
+    ] {
         let src = root.join("crates").join(dir).join("src/lib.rs");
         let text = std::fs::read_to_string(&src).unwrap_or_default();
         assert!(

@@ -11,11 +11,9 @@ finish-args:
   - --socket=fallback-x11
   - --share=ipc
   - --device=dri
-  - --share=network
   - --filesystem=host
   - --filesystem=/tmp
   - --talk-name=org.freedesktop.Flatpak
-  - --talk-name=org.freedesktop.secrets
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
@@ -29,13 +27,15 @@ modules:
     buildsystem: simple
     build-commands:
       - cargo --offline fetch --manifest-path Cargo.toml
-      - cargo --offline build --release --locked
+      - cargo --offline build --release --locked -p termust-app -p termust-host-pty
       - install -Dm755 target/release/termust /app/bin/termust
       - install -Dm755 target/release/termust-host-pty /app/libexec/termust-host-pty
+      - install -Dm644 LICENSE /app/share/licenses/${APP_ID}/LICENSE
+      - install -Dm644 NOTICE /app/share/licenses/${APP_ID}/NOTICE
       - install -Dm644 data/${APP_ID}.desktop /app/share/applications/${APP_ID}.desktop
       - install -Dm644 data/${APP_ID}.metainfo.xml /app/share/metainfo/${APP_ID}.metainfo.xml
-      - install -Dm644 data/i18n/es.po /app/share/locale/es/LC_MESSAGES/termust.po
-      - msgfmt -o /app/share/locale/es/LC_MESSAGES/termust.mo data/i18n/es.po
+      - install -d /app/share/locale/es/LC_MESSAGES
+      - msgfmt --check -o /app/share/locale/es/LC_MESSAGES/termust.mo data/i18n/es.po
       - install -Dm644 data/${APP_ID}.gschema.xml /app/share/glib-2.0/schemas/${APP_ID}.gschema.xml
       - install -Dm644 data/icons/hicolor/512x512/apps/${APP_ID}.png /app/share/icons/hicolor/512x512/apps/${APP_ID}.png
       - install -Dm644 data/icons/hicolor/256x256/apps/${APP_ID}.png /app/share/icons/hicolor/256x256/apps/${APP_ID}.png
