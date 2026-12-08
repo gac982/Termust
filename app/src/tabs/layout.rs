@@ -129,20 +129,28 @@ impl TabManager {
         } else {
             entry.container.remove_css_class("termust-multi-pane");
         }
-        // Desmontar primero: las vistas deben quedar sin padre antes de
-        // volver a insertarlas en el árbol nuevo (GtkPaned lo exige).
-        while let Some(child) = entry.container.first_child() {
-            entry.container.remove(&child);
-        }
-        // El árbol viejo puede seguir vivo por posiciones pendientes; sacar
-        // las vistas de su padre antes de reinsertarlas.
+        // Sacar las vistas sobrevivientes del árbol viejo antes de soltar el
+        // contenedor y retener el árbol viejo hasta después de insertar el
+        // nuevo: su finalización no debe tocar las vistas ya reubicadas.
         for view in entry.panes.values() {
             view.widget().unparent();
+        }
+        let mut old_children = Vec::new();
+        while let Some(child) = entry.container.first_child() {
+            entry.container.remove(&child);
+            old_children.push(child);
+        }
+        for child in &old_children {
+            if let Some(paned) = child.downcast_ref::<gtk::Paned>() {
+                paned.set_start_child(None::<&gtk::Widget>);
+                paned.set_end_child(None::<&gtk::Widget>);
+            }
         }
         let mut positions = Vec::new();
         let mut path = Vec::new();
         let root = self.build_node(tab_id, &layout, &entry.panes, &mut path, &mut positions);
         entry.container.append(&root);
+        drop(old_children);
         schedule_positions(positions);
         self.mark_dirty();
     }

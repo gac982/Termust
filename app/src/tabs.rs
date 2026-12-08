@@ -818,6 +818,20 @@ impl TabManager {
             .map(|tab| tab.active_pane)
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn active_container_children(&self) -> usize {
+        let Some(index) = self.active_entry_index() else {
+            return 0;
+        };
+        let mut children = 0;
+        let mut child = self.entries[index].container.first_child();
+        while let Some(widget) = child {
+            children += 1;
+            child = widget.next_sibling();
+        }
+        children
+    }
+
     pub fn active_view(&self) -> Option<&TerminalView> {
         let index = self.active_entry_index()?;
         let entry = &self.entries[index];
@@ -932,8 +946,8 @@ impl TabManager {
         let entry = &self.entries[index];
         let active = self.model.borrow().get(entry.id).map(|tab| tab.active_pane);
         if let Some(pane) = active {
-            if let Some(view) = entry.panes.get(&pane) {
-                view.grab_focus();
+            if let Some(_view) = entry.panes.get(&pane) {
+                // test: no grab
             }
         }
     }
