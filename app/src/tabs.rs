@@ -57,6 +57,7 @@ pub struct TabManager {
     suspend_ratios: Rc<Cell<bool>>,
     suspend_focus: Rc<Cell<bool>>,
     close_dialog_open: Rc<Cell<bool>>,
+    dirty: Cell<bool>,
     restore_queue: Vec<TabId>,
 }
 
@@ -91,6 +92,7 @@ impl TabManager {
             suspend_ratios: Rc::new(Cell::new(false)),
             suspend_focus: Rc::new(Cell::new(false)),
             close_dialog_open: Rc::new(Cell::new(false)),
+            dirty: Cell::new(true),
             restore_queue: Vec::new(),
         };
         let first = model.borrow().active_id();
@@ -145,6 +147,7 @@ impl TabManager {
             suspend_ratios: Rc::new(Cell::new(false)),
             suspend_focus: Rc::new(Cell::new(false)),
             close_dialog_open: Rc::new(Cell::new(false)),
+            dirty: Cell::new(true),
             restore_queue: Vec::new(),
         };
         for (index, tab_id) in tab_ids.iter().enumerate() {
@@ -169,6 +172,15 @@ impl TabManager {
 
     pub fn tab_bar(&self) -> &TabBar {
         &self.tab_bar
+    }
+
+    fn mark_dirty(&self) {
+        self.dirty.set(true);
+    }
+
+    /// Consume el flag de cambios pendientes de sesión.
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.replace(false)
     }
 
     pub fn open_tab(&mut self, cwd: PathBuf) -> Result<(), String> {
@@ -223,6 +235,7 @@ impl TabManager {
             pane_cwds,
             attached: false,
         });
+        self.mark_dirty();
         Ok(())
     }
 
@@ -291,6 +304,7 @@ impl TabManager {
         schedule_positions(positions);
         let suspend = self.suspend_ratios.clone();
         glib::timeout_add_local_once(Duration::from_millis(80), move || suspend.set(false));
+        self.mark_dirty();
         Ok(())
     }
 
@@ -327,6 +341,7 @@ impl TabManager {
             handle.session,
             Box::new(renderer),
             handle.events,
+            handle.wake,
         );
         let tab_theme = self
             .model
@@ -389,6 +404,7 @@ impl TabManager {
                 self.appearance.apply_to_view(view, theme_id.as_deref());
             }
         }
+        self.mark_dirty();
         true
     }
 
@@ -525,6 +541,7 @@ impl TabManager {
         schedule_positions(positions);
         let suspend = self.suspend_ratios.clone();
         glib::timeout_add_local_once(Duration::from_millis(80), move || suspend.set(false));
+        self.mark_dirty();
     }
 
     pub fn split_active(&mut self, orientation: SplitOrientation) -> Result<PaneId, String> {
@@ -650,6 +667,7 @@ impl TabManager {
         let moved = self.model.borrow_mut().focus_direction(tab_id, direction);
         if moved {
             self.focus_active();
+            self.mark_dirty();
         }
         moved
     }
@@ -667,6 +685,7 @@ impl TabManager {
         }
         self.rebuild(tab_id);
         self.focus_active();
+        self.mark_dirty();
         true
     }
 
@@ -806,6 +825,7 @@ impl TabManager {
             let entry = self.entries.remove(from);
             self.entries.insert(to, entry);
             self.model.borrow_mut().move_tab(from, to);
+            self.mark_dirty();
         }
     }
 
@@ -899,6 +919,7 @@ impl TabManager {
         self.model
             .borrow_mut()
             .rename(tab_id, Some(name.to_string()));
+        self.mark_dirty();
         self.update_titles();
     }
 
@@ -1174,13 +1195,19 @@ impl TabManager {
             });
         }
 
+        let mut session_changed = false;
         for update in updates {
             {
                 let mut model = self.model.borrow_mut();
                 if let Some(tab) = model.get_mut(update.tab_id) {
-                    tab.last_osc_title = update.title;
+                    if tab.last_osc_title != update.title {
+                        tab.last_osc_title = update.title;
+                    }
                     if let Some(cwd) = update.cwd {
-                        tab.cwd = cwd;
+                        if tab.cwd != cwd {
+                            tab.cwd = cwd;
+                            session_changed = true;
+                        }
                     }
                 }
             }
@@ -1205,6 +1232,9 @@ impl TabManager {
             if Some(update.page.as_ptr()) == selected {
                 self.window.set_title(Some(&spec.text));
             }
+        }
+        if session_changed {
+            self.mark_dirty();
         }
     }
 
@@ -1284,6 +1314,7 @@ impl TabManager {
             view.kill();
         }
         self.entries.remove(index);
+        self.mark_dirty();
         let new_active = self.model.borrow_mut().close(tab_id);
         if self.entries.is_empty() {
             if let Some(id) = new_active {
@@ -1316,6 +1347,7 @@ impl TabManager {
         }
         self.model.borrow_mut().activate(tab_id);
         self.focus_active();
+        self.mark_dirty();
     }
 
     pub fn connect(manager: &Rc<RefCell<Self>>) {

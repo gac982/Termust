@@ -11,7 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::Arc;
-use termust_core::pty::{PtyError, PtyEvent, PtyHandle, PtySession, PtySpawner, SpawnSpec};
+use termust_core::pty::{
+    PtyError, PtyEvent, PtyHandle, PtySession, PtySpawner, SpawnSpec, WakeSlot,
+};
 use termust_core::terminal::Size;
 
 const WAKE_TOKEN: Token = Token(0);
@@ -26,6 +28,7 @@ enum HubCmd {
         file: File,
         child: Child,
         tx: SyncSender<PtyEvent>,
+        wake: WakeSlot,
     },
     Write {
         id: u64,
@@ -44,6 +47,7 @@ struct Entry {
     file: File,
     child: Child,
     tx: SyncSender<PtyEvent>,
+    wake: WakeSlot,
     /// Salida leída del PTY que el consumidor todavía no aceptó.
     pending_out: VecDeque<Vec<u8>>,
     pending_bytes: usize,
@@ -180,6 +184,7 @@ impl PtySpawner for UnixPtySpawner {
         let child = cmd.spawn().map_err(|e| PtyError::Spawn(e.to_string()))?;
         let pid = child.id();
         let (tx, rx) = sync_channel(EVENT_QUEUE);
+        let wake = WakeSlot::default();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.tx
             .send(HubCmd::Add {
@@ -187,6 +192,7 @@ impl PtySpawner for UnixPtySpawner {
                 file: master_file,
                 child,
                 tx,
+                wake: wake.clone(),
             })
             .map_err(|_| PtyError::Io("pty hub stopped".into()))?;
         let _ = self.waker.wake();
@@ -200,6 +206,7 @@ impl PtySpawner for UnixPtySpawner {
                 waker: Arc::clone(&self.waker),
             }),
             events: rx,
+            wake,
         })
     }
 }
@@ -417,6 +424,7 @@ fn flush_write(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usiz
             Err(e) => {
                 entry.pending_write.clear();
                 let _ = entry.tx.try_send(PtyEvent::Error(e.to_string()));
+                entry.wake.wake();
                 break;
             }
         }
@@ -431,11 +439,13 @@ fn drain_out(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize)
             return;
         };
         let mut disconnected = false;
+        let mut sent = false;
         while let Some(chunk) = entry.pending_out.front().cloned() {
             match entry.tx.try_send(PtyEvent::Output(chunk.clone())) {
                 Ok(()) => {
                     entry.pending_out.pop_front();
                     entry.pending_bytes = entry.pending_bytes.saturating_sub(chunk.len());
+                    sent = true;
                 }
                 Err(std::sync::mpsc::TrySendError::Full(_)) => break,
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
@@ -443,6 +453,9 @@ fn drain_out(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize)
                     break;
                 }
             }
+        }
+        if sent {
+            entry.wake.wake();
         }
         let reopen = !entry.reading && entry.pending_bytes < MAX_PENDING_OUT / 2;
         if reopen {
@@ -467,6 +480,7 @@ fn handle_cmd(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, cmd: HubCmd)
             file,
             child,
             tx,
+            wake,
         } => {
             let token = Token(id as usize);
             let fd = file.as_raw_fd();
@@ -482,6 +496,7 @@ fn handle_cmd(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, cmd: HubCmd)
                         file,
                         child,
                         tx,
+                        wake,
                         pending_out: VecDeque::new(),
                         pending_bytes: 0,
                         pending_write: VecDeque::new(),
@@ -492,6 +507,7 @@ fn handle_cmd(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, cmd: HubCmd)
                 read_entry(poll, entries, id as usize);
             } else {
                 let _ = tx.send(PtyEvent::Error("register failed".into()));
+                wake.wake();
             }
         }
         HubCmd::Write { id, bytes } => {
@@ -554,12 +570,15 @@ fn read_entry(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize
         }
     }
 
+    let mut sent = false;
     for chunk in chunks {
         let Some(entry) = entries.get_mut(&token) else {
             break;
         };
         match entry.tx.try_send(PtyEvent::Output(chunk)) {
-            Ok(()) => {}
+            Ok(()) => {
+                sent = true;
+            }
             Err(std::sync::mpsc::TrySendError::Full(event)) => {
                 if let PtyEvent::Output(chunk) = event {
                     entry.pending_bytes += chunk.len();
@@ -577,6 +596,9 @@ fn read_entry(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize
     }
 
     if let Some(entry) = entries.get_mut(&token) {
+        if sent {
+            entry.wake.wake();
+        }
         if entry.pending_bytes >= MAX_PENDING_OUT {
             entry.reading = false;
         }
@@ -586,6 +608,7 @@ fn read_entry(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize
     if let Some(msg) = error {
         if let Some(e) = entries.get(&token) {
             let _ = e.tx.send(PtyEvent::Error(msg));
+            e.wake.wake();
         }
     }
 
@@ -632,6 +655,7 @@ fn close_entry(
     match known {
         Some(code) => {
             let _ = entry.tx.send(PtyEvent::Exited(code));
+            entry.wake.wake();
         }
         None => {
             // No bloquear el hub esperando al hijo: se cosecha en un hilo
@@ -641,11 +665,13 @@ fn close_entry(
                 let _ = child.kill();
             }
             let tx = entry.tx.clone();
+            let wake = entry.wake.clone();
             let _ = std::thread::Builder::new()
                 .name("termust-pty-reap".into())
                 .spawn(move || {
                     let code = child.wait().ok().and_then(|status| status.code());
                     let _ = tx.send(PtyEvent::Exited(code));
+                    wake.wake();
                 });
         }
     }
@@ -690,6 +716,27 @@ mod tests {
                 Err(_) => panic!("timeout waiting for pty; exit_only={until_exit}"),
             }
         }
+    }
+
+    #[test]
+    fn output_wakes_the_registered_consumer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let spawner = UnixPtySpawner::new().unwrap();
+        let mut handle = spawner
+            .spawn(spec(&["/bin/sh", "-c", "printf hola"]))
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        handle.wake.set(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        let (out, code) = collect(&mut handle, true);
+        assert!(out.contains("hola"), "output: {out:?}");
+        assert_eq!(code, Some(0));
+        assert!(
+            calls.load(Ordering::Relaxed) > 0,
+            "el hub no despertó al consumidor"
+        );
     }
 
     #[test]

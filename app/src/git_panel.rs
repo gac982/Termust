@@ -803,15 +803,25 @@ impl GitPanel {
             let weak = self.self_weak.clone();
             let dialog_clone = dialog.clone();
             remove.connect_clicked(move |_| {
-                match crate::remotes::remove_remote(&repo_root, &name_value) {
+                let repo_root = repo_root.clone();
+                let name_value = name_value.clone();
+                let weak = weak.clone();
+                let dialog = dialog_clone.clone();
+                let (tx, rx) = mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("termust-remote-remove".into())
+                    .spawn(move || {
+                        let _ = tx.send(crate::remotes::remove_remote(&repo_root, &name_value));
+                    });
+                listen(weak, rx, move |panel, result| match result {
                     Ok(()) => {
-                        dialog_clone.close();
-                        if let Some(panel) = weak.upgrade() {
-                            panel.refresh();
-                        }
+                        dialog.close();
+                        panel.refresh();
                     }
-                    Err(error) => eprintln!("termust: remoto: {error}"),
-                }
+                    Err(error) => {
+                        panel.toast.add_toast(libadwaita::Toast::new(&error));
+                    }
+                });
             });
             line.append(&remove);
             row.set_child(Some(&line));
@@ -854,17 +864,29 @@ impl GitPanel {
             add.connect_clicked(move |_| {
                 let name_value = name.text().trim().to_string();
                 let url_value = url.text().trim().to_string();
-                match crate::remotes::add_remote(&repo_root, &name_value, &url_value) {
+                let repo_root = repo_root.clone();
+                let weak = weak.clone();
+                let dialog = dialog_clone.clone();
+                let toast = toast.clone();
+                let (tx, rx) = mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("termust-remote-add".into())
+                    .spawn(move || {
+                        let _ = tx.send(crate::remotes::add_remote(
+                            &repo_root,
+                            &name_value,
+                            &url_value,
+                        ));
+                    });
+                listen(weak, rx, move |panel, result| match result {
                     Ok(()) => {
-                        dialog_clone.close();
-                        if let Some(panel) = weak.upgrade() {
-                            panel.refresh();
-                        }
+                        dialog.close();
+                        panel.refresh();
                     }
                     Err(error) => {
                         toast.add_toast(libadwaita::Toast::new(&error));
                     }
-                }
+                });
             });
         }
         dialog.set_child(Some(&content));
@@ -910,21 +932,37 @@ impl GitPanel {
         };
         if spec.transport == Transport::Https {
             let origin = spec.origin.clone();
-            match crate::remotes::load_credentials(&origin) {
-                Ok(Some((username, secret))) => {
-                    self.start_push(
-                        repo.root,
-                        remote.name,
-                        branch,
-                        spec.transport,
-                        Some((username, secret)),
-                    );
-                }
-                Ok(None) => {
-                    self.ask_https(origin, repo.root, remote.name, branch);
-                }
-                Err(error) => self.show_error(&error),
-            }
+            let origin_for_load = origin.clone();
+            let repo_root = repo.root.clone();
+            let remote_name = remote.name.clone();
+            let (tx, rx) = mpsc::channel();
+            let _ = std::thread::Builder::new()
+                .name("termust-vault-load".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::remotes::load_credentials(&origin_for_load));
+                });
+            listen(
+                self.self_weak.clone(),
+                rx,
+                move |panel, result| match result {
+                    Ok(Some(credentials)) => panel.start_push(
+                        repo_root.clone(),
+                        remote_name.clone(),
+                        branch.clone(),
+                        Transport::Https,
+                        Some(credentials),
+                    ),
+                    Ok(None) => {
+                        panel.ask_https(
+                            origin.clone(),
+                            repo_root.clone(),
+                            remote_name.clone(),
+                            branch.clone(),
+                        );
+                    }
+                    Err(error) => panel.show_error(&error),
+                },
+            );
         } else {
             self.start_push(repo.root, remote.name, branch, spec.transport, None);
         }
@@ -973,20 +1011,41 @@ impl GitPanel {
                 )));
                 return;
             }
-            match crate::remotes::save_credentials(&origin, &user, pass.as_bytes()) {
-                Ok(()) => match crate::remotes::load_credentials(&origin) {
-                    Ok(Some(credentials)) => panel.start_push(
+            let origin_for_save = origin.clone();
+            let user_for_save = user.clone();
+            let secret_bytes = pass.as_bytes().to_vec();
+            let (tx, rx) = mpsc::channel();
+            let _ = std::thread::Builder::new()
+                .name("termust-vault-save".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::remotes::save_credentials(
+                        &origin_for_save,
+                        &user_for_save,
+                        &secret_bytes,
+                    ));
+                });
+            let repo_root = repo_root.clone();
+            let remote = remote.clone();
+            let branch = branch.clone();
+            let user = user.clone();
+            let pass = pass.clone();
+            listen(
+                Rc::downgrade(&panel),
+                rx,
+                move |panel, result| match result {
+                    Ok(()) => panel.start_push(
                         repo_root.clone(),
                         remote.clone(),
                         branch.clone(),
                         Transport::Https,
-                        Some(credentials),
+                        Some((
+                            user.clone(),
+                            termust_vault::Secret::new(pass.clone().into_bytes()),
+                        )),
                     ),
-                    Ok(None) => {}
                     Err(error) => panel.show_error(&error),
                 },
-                Err(error) => panel.show_error(&error),
-            }
+            );
         });
         dialog.present(Some(&self.root));
     }

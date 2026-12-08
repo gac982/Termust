@@ -99,6 +99,10 @@ impl Drop for MasterKey {
 pub struct Secret(Vec<u8>);
 
 impl Secret {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
     pub fn expose(&self) -> &[u8] {
         &self.0
     }
@@ -392,6 +396,12 @@ fn now_seconds() -> i64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn secret_can_be_created_from_bytes() {
+        let secret = Secret::new(vec![1, 2, 3]);
+        assert_eq!(secret.expose(), &[1, 2, 3]);
+    }
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 

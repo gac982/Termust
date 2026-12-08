@@ -7,11 +7,14 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use termust_core::mouse::{encode_mouse, MouseButton, MouseEventKind, MouseMods};
-use termust_core::pty::{PtyEvent, PtySession};
+use termust_core::pty::{PtyEvent, PtySession, WakeSlot};
 use termust_core::terminal::{CommandRecord, Modes, PromptState, Size, Snapshot, TerminalEngine};
 use termust_text_render::{CellMetrics, FontSpec, PaintOpts, Selection, TextRenderer, Theme};
 
@@ -38,7 +41,16 @@ fn wheel_target(modes: Modes, prompt: PromptState, shift: bool) -> WheelTarget {
     }
 }
 
+thread_local! {
+    /// Handlers de wake viven solo en el hilo GTK; el callback del PTY
+    /// (Send) agenda un invoke y busca el handler por id.
+    static WAKE_HANDLERS: RefCell<HashMap<u64, Rc<dyn Fn()>>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_WAKE_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct TerminalView {
+    wake_id: u64,
     area: gtk::DrawingArea,
     engine: Rc<RefCell<Box<dyn TerminalEngine>>>,
     session: Rc<RefCell<Box<dyn PtySession>>>,
@@ -55,12 +67,21 @@ pub struct TerminalView {
     context_menu_labels: Rc<RefCell<Option<(String, String)>>>,
 }
 
+impl Drop for TerminalView {
+    fn drop(&mut self) {
+        let _ = WAKE_HANDLERS.try_with(|handlers| {
+            handlers.borrow_mut().remove(&self.wake_id);
+        });
+    }
+}
+
 impl TerminalView {
     pub fn new(
         engine: Box<dyn TerminalEngine>,
         session: Box<dyn PtySession>,
         renderer: Box<dyn TextRenderer>,
         events: Receiver<PtyEvent>,
+        wake_slot: WakeSlot,
     ) -> Self {
         let area = gtk::DrawingArea::new();
         area.set_hexpand(true);
@@ -499,6 +520,7 @@ impl TerminalView {
             area.add_controller(motion);
         }
 
+        let wake_id = NEXT_WAKE_ID.fetch_add(1, Ordering::Relaxed);
         {
             let engine = engine.clone();
             let session = session.clone();
@@ -506,7 +528,8 @@ impl TerminalView {
             let exit_code = exit_code.clone();
             let last_output = last_output.clone();
             let area_weak = area.downgrade();
-            let source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            let active = Arc::new(AtomicBool::new(area.is_mapped()));
+            let scheduled = Arc::new(AtomicBool::new(false));
 
             let body: Rc<dyn Fn()> = Rc::new(move || {
                 let mut got = false;
@@ -544,41 +567,57 @@ impl TerminalView {
                     }
                 }
             });
+            WAKE_HANDLERS.with(|handlers| {
+                handlers.borrow_mut().insert(wake_id, body.clone());
+            });
 
-            let schedule: Rc<dyn Fn()> = {
-                let source = source.clone();
-                let body = body.clone();
-                Rc::new(move || {
-                    if source.borrow().is_some() {
+            {
+                let active = active.clone();
+                let scheduled = scheduled.clone();
+                let wake: termust_core::pty::WakeFn = Arc::new(move || {
+                    if !active.load(Ordering::Acquire) {
                         return;
                     }
-                    let body = body.clone();
-                    let id = glib::timeout_add_local(Duration::from_millis(16), move || {
-                        body();
-                        glib::ControlFlow::Continue
+                    if scheduled.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    let scheduled = scheduled.clone();
+                    glib::MainContext::default().invoke(move || {
+                        // Soltar el flag antes de drenar: si llega otro evento
+                        // durante el drenaje, agenda un nuevo wake.
+                        scheduled.store(false, Ordering::Release);
+                        let handler =
+                            WAKE_HANDLERS.with(|handlers| handlers.borrow().get(&wake_id).cloned());
+                        if let Some(handler) = handler {
+                            handler();
+                        }
                     });
-                    *source.borrow_mut() = Some(id);
-                })
-            };
-            {
-                // Sin timer en pestañas ocultas: 0 wakeups por panel inactivo.
-                let schedule = schedule.clone();
-                area.connect_map(move |_| schedule());
+                });
+                wake_slot.set(wake);
             }
             {
-                let source = source.clone();
+                // Los paneles ocultos no despiertan: el hub deja los eventos
+                // en cola y se drenan al volver a mapear.
+                let active = active.clone();
+                let body = body.clone();
+                area.connect_map(move |_| {
+                    active.store(true, Ordering::Release);
+                    body();
+                });
+            }
+            {
+                let active = active.clone();
                 area.connect_unmap(move |_| {
-                    if let Some(id) = source.borrow_mut().take() {
-                        id.remove();
-                    }
+                    active.store(false, Ordering::Release);
                 });
             }
             if area.is_mapped() {
-                schedule();
+                body();
             }
         }
 
         Self {
+            wake_id,
             area,
             engine,
             session,

@@ -505,6 +505,9 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
             if git_button.is_active() {
                 git_button.set_active(false);
             }
+            #[cfg(feature = "test-hooks")]
+            viewer.open_file_now(&path);
+            #[cfg(not(feature = "test-hooks"))]
             viewer.open_file(&path);
             file_split.set_show_sidebar(true);
             if file_split.is_collapsed() {
@@ -1089,6 +1092,18 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
             glib::Propagation::Stop
         });
         window.add_controller(key);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("TERMUST_SESSION_DIRTY_DEV").is_some() {
+        let manager = manager.clone();
+        let home = home.clone();
+        let app = app.clone();
+        glib::timeout_add_local_once(Duration::from_millis(700), move || {
+            let _ = manager.borrow_mut().open_tab(home.clone());
+            let app2 = app.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1500), move || app2.quit());
+        });
     }
 
     #[cfg(feature = "test-hooks")]
@@ -2466,13 +2481,13 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                     file_hash(&root2.join("main.rs")) == hash_before,
                 );
 
-                viewer2.open_file(&root2.join("data.bin"));
+                viewer2.open_file_now(&root2.join("data.bin"));
                 check("viewer_binary_status_page", viewer2.is_showing_status());
-                viewer2.open_file(&root2.join("large.txt"));
+                viewer2.open_file_now(&root2.join("large.txt"));
                 check("archivo grande avisa", viewer2.banner_visible());
-                viewer2.open_file(&root2.join("latin1.txt"));
+                viewer2.open_file_now(&root2.join("latin1.txt"));
                 check("no UTF-8 avisa", viewer2.banner_visible());
-                viewer2.open_file(&root2.join("widget.vue"));
+                viewer2.open_file_now(&root2.join("widget.vue"));
                 check("Vue detectado", viewer2.language_label().contains("Vue"));
 
                 let viewer3 = viewer2.clone();
@@ -2493,7 +2508,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                         viewer3.is_showing_file_page() && !viewer3.is_showing_diff(),
                     );
                     let missing = root3.join("no-existe.rs");
-                    viewer3.open_file(&missing);
+                    viewer3.open_file_now(&missing);
                     check(
                         "ruta en error",
                         viewer3.path().as_deref() == Some(missing.as_path()),
@@ -2519,6 +2534,29 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
                     }
                     app3.quit();
                 });
+            });
+        });
+    }
+
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("TERMUST_ASYNC_LOAD_TEST").is_some() {
+        let viewer = viewer.clone();
+        let app = app.clone();
+        glib::timeout_add_local_once(Duration::from_millis(500), move || {
+            viewer.open_file(std::path::Path::new("Cargo.toml"));
+            let viewer2 = viewer.clone();
+            let app2 = app.clone();
+            glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                let ok = viewer2.is_showing_text() && viewer2.buffer_text().contains("[workspace]");
+                eprintln!(
+                    "termust-async-load-test: texto={} {}",
+                    viewer2.is_showing_text(),
+                    if ok { "ok" } else { "FAIL" }
+                );
+                if !ok {
+                    std::process::exit(1);
+                }
+                app2.quit();
             });
         });
     }
@@ -2692,7 +2730,7 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
             files_button.set_active(true);
             file_panel.set_follow(false);
             let _ = file_panel.set_root(&cwd);
-            viewer.open_file(&cwd.join("CHANGELOG.md"));
+            viewer.open_file_now(&cwd.join("CHANGELOG.md"));
             file_split.set_show_sidebar(true);
             let command = format!(
                 "PS1='\\[\\e[1;32m\\]usuario@equipo\\[\\e[0m\\]:\\[\\e[1;34m\\]~/proyecto\\[\\e[0m\\]$ '; cd '{}'; clear\n",
@@ -2824,7 +2862,7 @@ fn main() {}
 ![logo](icono.png)
 ";
             std::fs::write(root.join("guia.md"), md).unwrap();
-            viewer.open_file(&root.join("guia.md"));
+            viewer.open_file_now(&root.join("guia.md"));
             let viewer2 = viewer.clone();
             let root2 = root.clone();
             let app2 = app.clone();
@@ -2900,7 +2938,7 @@ fn main() {}
                     .active_view()
                     .map(|view| view.recent_lines(6))
                     .unwrap_or_default();
-                viewer2.open_file(std::path::Path::new("Cargo.toml"));
+                viewer2.open_file_now(std::path::Path::new("Cargo.toml"));
                 file_split2.set_show_sidebar(true);
                 let manager3 = manager2.clone();
                 let app3 = app2.clone();
@@ -3721,10 +3759,14 @@ fn main() {}
     if !read_only {
         let saver = SessionSaver::start(session_path.clone());
         let last_sig: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+        let last_window: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+        let ticks: Rc<Cell<u64>> = Rc::new(Cell::new(0));
         {
             let manager = manager.clone();
             let saver = saver.clone();
             let last_sig = last_sig.clone();
+            let last_window = last_window.clone();
+            let ticks = ticks.clone();
             let window = window.clone();
             glib::timeout_add_local(Duration::from_secs(1), move || {
                 if let Ok(manager) = manager.try_borrow() {
@@ -3732,9 +3774,21 @@ fn main() {}
                         ^ ((window.height() as u64) << 20)
                         ^ ((window.is_maximized() as u64) << 40)
                         ^ ((window.is_fullscreen() as u64) << 41);
-                    let signature = manager.signature() ^ window_sig;
-                    if last_sig.get() != Some(signature) {
-                        last_sig.set(Some(signature));
+                    let tick = ticks.get().wrapping_add(1);
+                    ticks.set(tick);
+                    let dirty = manager.take_dirty();
+                    let window_changed = last_window.get() != Some(window_sig);
+                    // Red de seguridad cada 10 s por si alguna mutación no
+                    // marcó dirty; en el resto de ticks no se firma nada.
+                    let mut signature = None;
+                    let signature_changed = tick.is_multiple_of(10) && {
+                        let current = manager.signature();
+                        signature = Some(current);
+                        last_sig.get().is_some_and(|last| last != current)
+                    };
+                    if dirty || window_changed || signature_changed {
+                        last_window.set(Some(window_sig));
+                        last_sig.set(Some(signature.unwrap_or_else(|| manager.signature())));
                         saver.schedule(manager.snapshot());
                     }
                 }

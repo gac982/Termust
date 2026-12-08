@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 use termust_syntax::{
     Document, FoldRegion, HighlightKind, Language, LoadMode, OutlineItem, Parsed,
@@ -16,6 +17,12 @@ use termust_text_render::Theme;
 
 use crate::i18n;
 use crate::markdown::MarkdownPreview;
+
+enum EditorError {
+    Missing,
+    Invalid(String),
+    Spawn(String),
+}
 
 /// Colores del resaltado derivados del tema del terminal.
 #[derive(Clone, Debug)]
@@ -77,8 +84,8 @@ impl ViewerColors {
 }
 
 struct ViewerState {
-    content: Rc<RefCell<String>>,
-    line_starts: Rc<RefCell<Vec<usize>>>,
+    content: Rc<RefCell<Arc<str>>>,
+    line_starts: Rc<RefCell<Arc<[usize]>>>,
     folds: Rc<RefCell<Vec<FoldRegion>>>,
     folded: Rc<RefCell<HashSet<usize>>>,
     parsed: Rc<RefCell<Option<Parsed>>>,
@@ -116,7 +123,8 @@ pub struct Viewer {
     invisible: gtk::TextTag,
     state: ViewerState,
     document: RefCell<Option<Document>>,
-    poll: Cell<Option<glib::SourceId>>,
+    poll: Cell<Option<u64>>,
+    open_poll: Cell<Option<u64>>,
     scroll_source: Cell<Option<glib::SourceId>>,
     search_entry: gtk::SearchEntry,
     search_box: gtk::Box,
@@ -297,7 +305,7 @@ impl Viewer {
         root.set_visible(false);
 
         let index = Rc::new(RefCell::new(Vec::new()));
-        let line_starts = Rc::new(RefCell::new(Vec::new()));
+        let line_starts = Rc::new(RefCell::new(Arc::from(Vec::<usize>::new())));
         let folds = Rc::new(RefCell::new(Vec::new()));
         let folded = Rc::new(RefCell::new(HashSet::new()));
         let parsed = Rc::new(RefCell::new(None));
@@ -331,7 +339,7 @@ impl Viewer {
             tags,
             invisible,
             state: ViewerState {
-                content: Rc::new(RefCell::new(String::new())),
+                content: Rc::new(RefCell::new(Arc::from(""))),
                 line_starts,
                 folds,
                 folded,
@@ -340,6 +348,7 @@ impl Viewer {
             },
             document: RefCell::new(None),
             poll: Cell::new(None),
+            open_poll: Cell::new(None),
             scroll_source: Cell::new(None),
             search_entry,
             search_box,
@@ -677,9 +686,42 @@ impl Viewer {
     }
 
     pub fn open_file(self: &Rc<Self>, path: &Path) {
+        self.prepare_open(path);
+        self.spinner.set_visible(true);
+        self.spinner.start();
+        let path = path.to_path_buf();
+        let viewer_path = path.clone();
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("termust-viewer-load".into())
+            .spawn(move || {
+                let _ = tx.send(Document::load(&path));
+            });
+        let id = crate::git_async::listen(self.self_weak.clone(), rx, move |viewer, result| {
+            viewer.open_poll.set(None);
+            if viewer.current_path.borrow().as_deref() == Some(viewer_path.as_path()) {
+                viewer.apply_document(&viewer_path, result);
+            }
+        });
+        self.open_poll.set(Some(id));
+    }
+
+    /// Variante síncrona para los hooks de test, que verifican el resultado en
+    /// el mismo callback.
+    #[cfg(feature = "test-hooks")]
+    pub fn open_file_now(self: &Rc<Self>, path: &Path) {
+        self.prepare_open(path);
+        let result = Document::load(path);
+        self.apply_document(path, result);
+    }
+
+    fn prepare_open(&self, path: &Path) {
         self.current_path.replace(Some(path.to_path_buf()));
         self.pages.set_visible_child_name("file");
         self.cancel_poll();
+        if let Some(id) = self.open_poll.take() {
+            crate::git_async::cancel(id);
+        }
         self.state.folded.borrow_mut().clear();
         self.state.folds.borrow_mut().clear();
         self.state.parsed.replace(None);
@@ -695,13 +737,19 @@ impl Viewer {
         self.search_box.set_visible(false);
         self.search_entry.set_text("");
         self.search_start.replace(None);
+    }
 
-        let document = match Document::load(path) {
+    fn apply_document(self: &Rc<Self>, path: &Path, result: std::io::Result<Document>) {
+        self.spinner.stop();
+        self.spinner.set_visible(false);
+        let document = match result {
             Ok(document) => document,
             Err(error) => {
                 self.document.replace(None);
-                self.state.content.borrow_mut().clear();
-                self.state.line_starts.borrow_mut().clear();
+                self.state.content.replace(Arc::from(""));
+                self.state
+                    .line_starts
+                    .replace(Arc::from(Vec::<usize>::new()));
                 self.state.parsed.replace(None);
                 self.buffer.set_text("");
                 self.is_markdown.set(false);
@@ -726,7 +774,7 @@ impl Viewer {
         self.state.content.replace(document.content.clone());
         self.state
             .line_starts
-            .replace(line_starts(&document.content));
+            .replace(document.line_starts().clone());
         self.document.replace(Some(document.clone()));
 
         match document.mode {
@@ -805,12 +853,13 @@ impl Viewer {
         self.spinner.set_visible(true);
         self.spinner.start();
         let content = document.content.clone();
+        let line_starts = document.line_starts().clone();
         let language = document.language;
         let (tx, rx) = mpsc::channel();
         let _ = std::thread::Builder::new()
             .name("termust-syntax".into())
             .spawn(move || {
-                let payload = Parsed::new(language, &content).map(|parsed| {
+                let payload = Parsed::from_shared(language, content, line_starts).map(|parsed| {
                     // folds/outline recorren el árbol completo: hacerlo antes de
                     // volver al hilo GTK.
                     let folds = parsed.folds();
@@ -819,20 +868,11 @@ impl Viewer {
                 });
                 let _ = tx.send(payload);
             });
-        let weak = self.self_weak.clone();
-        let source =
-            glib::timeout_add_local(Duration::from_millis(40), move || match rx.try_recv() {
-                Ok(parsed) => {
-                    if let Some(viewer) = weak.upgrade() {
-                        viewer.poll.set(None);
-                        viewer.apply_parsed(parsed);
-                    }
-                    glib::ControlFlow::Break
-                }
-                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
-            });
-        self.poll.set(Some(source));
+        let id = crate::git_async::listen(self.self_weak.clone(), rx, |viewer, parsed| {
+            viewer.poll.set(None);
+            viewer.apply_parsed(parsed);
+        });
+        self.poll.set(Some(id));
     }
 
     /// Recolorea los tags existentes cuando cambia el tema, sin reabrir el
@@ -889,6 +929,9 @@ impl Viewer {
             return;
         }
         self.cancel_poll();
+        if let Some(id) = self.open_poll.take() {
+            crate::git_async::cancel(id);
+        }
         if let Some(source) = self.scroll_source.take() {
             source.remove();
         }
@@ -904,8 +947,8 @@ impl Viewer {
     }
 
     fn cancel_poll(&self) {
-        if let Some(source) = self.poll.take() {
-            source.remove();
+        if let Some(id) = self.poll.take() {
+            crate::git_async::cancel(id);
         }
     }
 
@@ -986,12 +1029,14 @@ impl Viewer {
         end: usize,
     ) -> Option<(gtk::TextIter, gtk::TextIter)> {
         let content = self.state.content.borrow();
+        let content: &str = &content;
         let starts = self.state.line_starts.borrow();
+        let starts: &[usize] = &starts;
         // `iter_at_line_index` usa índice en bytes, no en caracteres.
         content.get(..start)?;
         content.get(..end)?;
-        let (start_line, start_col) = line_byte_col(&starts, start);
-        let (end_line, end_col) = line_byte_col(&starts, end);
+        let (start_line, start_col) = line_byte_col(starts, start);
+        let (end_line, end_col) = line_byte_col(starts, end);
         let start_col = start_col as i32;
         let end_col = end_col as i32;
         let start_iter = self
@@ -1092,7 +1137,7 @@ impl Viewer {
         true
     }
 
-    fn open_in_editor(&self) {
+    fn open_in_editor(self: &Rc<Self>) {
         let Some(path) = self
             .document
             .borrow()
@@ -1101,30 +1146,56 @@ impl Viewer {
         else {
             return;
         };
-        let Some(editor) = termust_host_exec::find_editor() else {
-            self.toast.add_toast(libadwaita::Toast::new(&i18n::tr(
-                "No allowed editor found (code, codium, zed, gnome-text-editor).",
-            )));
-            return;
-        };
-        match termust_host_exec::editor_argv(&editor, &path, termust_host_exec::is_flatpak()) {
-            Ok(argv) => {
-                let mut command = std::process::Command::new(&argv[0]);
-                command.args(&argv[1..]);
-                if let Err(error) = command.spawn() {
-                    self.toast.add_toast(libadwaita::Toast::new(&i18n::tr_args(
-                        "Could not open the editor: {error}",
-                        &[("error", &error.to_string())],
-                    )));
-                }
-            }
-            Err(error) => {
-                self.toast.add_toast(libadwaita::Toast::new(&i18n::tr_args(
-                    "Invalid editor: {error}",
-                    &[("error", &error.to_string())],
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("termust-editor".into())
+            .spawn(move || {
+                let result = match termust_host_exec::find_editor() {
+                    Some(editor) => {
+                        match termust_host_exec::editor_argv(
+                            &editor,
+                            &path,
+                            termust_host_exec::is_flatpak(),
+                        ) {
+                            Ok(argv) => {
+                                let mut command = std::process::Command::new(&argv[0]);
+                                command.args(&argv[1..]);
+                                command
+                                    .spawn()
+                                    .map(|_| ())
+                                    .map_err(|error| EditorError::Spawn(error.to_string()))
+                            }
+                            Err(error) => Err(EditorError::Invalid(error.to_string())),
+                        }
+                    }
+                    None => Err(EditorError::Missing),
+                };
+                let _ = tx.send(result);
+            });
+        crate::git_async::listen(self.self_weak.clone(), rx, |viewer, result| match result {
+            Ok(()) => {}
+            Err(EditorError::Missing) => {
+                viewer.toast.add_toast(libadwaita::Toast::new(&i18n::tr(
+                    "No allowed editor found (code, codium, zed, gnome-text-editor).",
                 )));
             }
-        }
+            Err(EditorError::Invalid(error)) => {
+                viewer
+                    .toast
+                    .add_toast(libadwaita::Toast::new(&i18n::tr_args(
+                        "Invalid editor: {error}",
+                        &[("error", &error)],
+                    )));
+            }
+            Err(EditorError::Spawn(error)) => {
+                viewer
+                    .toast
+                    .add_toast(libadwaita::Toast::new(&i18n::tr_args(
+                        "Could not open the editor: {error}",
+                        &[("error", &error)],
+                    )));
+            }
+        });
     }
 }
 
@@ -1165,6 +1236,7 @@ fn create_tags(
     tags
 }
 
+#[cfg(test)]
 fn line_starts(content: &str) -> Vec<usize> {
     let mut starts = vec![0];
     for (index, byte) in content.bytes().enumerate() {

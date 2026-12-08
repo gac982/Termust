@@ -413,25 +413,17 @@ impl HistoryController {
             .spawn(move || {
                 let _ = tx.send(import_histories(&home));
             });
-        let weak = self.self_weak.clone();
-        glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
-            Ok(entries) => {
-                if let Some(controller) = weak.upgrade() {
-                    {
-                        let mut index = controller.index.borrow_mut();
-                        for entry in entries {
-                            index.insert(entry);
-                        }
-                    }
-                    controller.imported.set(true);
-                    if controller.open.get() {
-                        controller.refresh();
-                    }
+        crate::git_async::listen(self.self_weak.clone(), rx, |controller, entries| {
+            {
+                let mut index = controller.index.borrow_mut();
+                for entry in entries {
+                    index.insert(entry);
                 }
-                glib::ControlFlow::Break
             }
-            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            controller.imported.set(true);
+            if controller.open.get() {
+                controller.refresh();
+            }
         });
     }
 }

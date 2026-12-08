@@ -146,11 +146,11 @@ pub enum LoadMode {
 #[derive(Clone, Debug)]
 pub struct Document {
     pub path: PathBuf,
-    pub content: String,
+    pub content: Arc<str>,
     pub language: Language,
     pub mode: LoadMode,
     pub bytes: u64,
-    line_starts: Vec<usize>,
+    line_starts: Arc<[usize]>,
 }
 
 impl Document {
@@ -167,11 +167,11 @@ impl Document {
         if buffer.iter().take(BINARY_SAMPLE).any(|byte| *byte == 0) {
             return Ok(Self {
                 path: path.to_path_buf(),
-                content: String::new(),
+                content: Arc::from(""),
                 language: Language::detect(path, ""),
                 mode: LoadMode::Binary,
                 bytes,
-                line_starts: vec![0],
+                line_starts: Arc::from(vec![0]),
             });
         }
         let (content, invalid_utf8) = match String::from_utf8(buffer) {
@@ -186,10 +186,10 @@ impl Document {
             LoadMode::Normal
         };
         let language = Language::detect(path, &content);
-        let line_starts = compute_line_starts(&content);
+        let line_starts: Arc<[usize]> = compute_line_starts(&content).into();
         Ok(Self {
             path: path.to_path_buf(),
-            content,
+            content: Arc::from(content),
             language,
             mode,
             bytes,
@@ -200,11 +200,11 @@ impl Document {
     pub fn from_text(path: &Path, content: &str) -> Self {
         Self {
             path: path.to_path_buf(),
-            content: content.to_string(),
+            content: Arc::from(content),
             language: Language::detect(path, content),
             mode: LoadMode::Normal,
             bytes: content.len() as u64,
-            line_starts: compute_line_starts(content),
+            line_starts: compute_line_starts(content).into(),
         }
     }
 
@@ -225,8 +225,16 @@ impl Document {
     }
 
     /// Parsea el documento completo. `None` para texto plano o binario.
+    pub fn line_starts(&self) -> &Arc<[usize]> {
+        &self.line_starts
+    }
+
     pub fn parse(&self) -> Option<Parsed> {
-        Parsed::new(self.language, &self.content)
+        Parsed::from_shared(
+            self.language,
+            self.content.clone(),
+            self.line_starts.clone(),
+        )
     }
 }
 
@@ -280,30 +288,56 @@ pub struct OutlineItem {
 /// Documento parseado. Es `Send`: el parseo puede vivir en un hilo de fondo.
 pub struct Parsed {
     language: Language,
-    content: String,
-    line_starts: Vec<usize>,
+    content: Arc<str>,
+    line_starts: Arc<[usize]>,
     tree: Tree,
     /// Markdown: árbol inline separado del árbol de bloques.
     inline_tree: Option<Tree>,
+    /// Vue: bloques script/style ya parseados una sola vez.
+    vue_blocks: Vec<VueBlock>,
+}
+
+struct VueBlock {
+    offset: usize,
+    len: usize,
+    grammar: tree_sitter::Language,
+    query: &'static str,
+    tree: Tree,
 }
 
 impl Parsed {
     pub fn new(language: Language, content: &str) -> Option<Self> {
+        let content: Arc<str> = Arc::from(content);
+        let line_starts: Arc<[usize]> = compute_line_starts(&content).into();
+        Self::from_shared(language, content, line_starts)
+    }
+
+    pub fn from_shared(
+        language: Language,
+        content: Arc<str>,
+        line_starts: Arc<[usize]>,
+    ) -> Option<Self> {
         let grammar = language.grammar()?;
         let mut parser = Parser::new();
         parser.set_language(&grammar).ok()?;
-        let tree = parser.parse(content, None)?;
+        let tree = parser.parse(&*content, None)?;
         let inline_tree = if language == Language::Markdown {
-            markdown_inline_tree(content, &tree)
+            markdown_inline_tree(&content, &tree)
         } else {
             None
         };
+        let vue_blocks = if language == Language::Vue {
+            parse_vue_blocks(&content, &tree)
+        } else {
+            Vec::new()
+        };
         Some(Self {
             language,
-            content: content.to_string(),
-            line_starts: compute_line_starts(content),
+            content,
+            line_starts,
             tree,
             inline_tree,
+            vue_blocks,
         })
     }
 
@@ -313,6 +347,16 @@ impl Parsed {
 
     pub fn content(&self) -> &str {
         &self.content
+    }
+
+    #[cfg(test)]
+    pub(crate) fn content_arc(&self) -> &Arc<str> {
+        &self.content
+    }
+
+    #[cfg(test)]
+    pub(crate) fn line_starts_ref(&self) -> &Arc<[usize]> {
+        &self.line_starts
     }
 
     fn line_start(&self, line: usize) -> usize {
@@ -368,58 +412,26 @@ impl Parsed {
         }
     }
 
-    /// Vue SFC: el HTML cubre template y tags; script/style se parsean con sus
-    /// grammars y se desplazan al offset original.
+    /// Vue SFC: el HTML cubre template y tags; script/style se parsean una
+    /// sola vez y se desplazan al offset original.
     fn highlight_vue_injections(&self, start: usize, end: usize, spans: &mut Vec<HighlightSpan>) {
-        let mut stack = vec![self.tree.root_node()];
-        while let Some(node) = stack.pop() {
-            let kind = node.kind();
-            if kind == "script_element" || kind == "style_element" {
-                let mut cursor = node.walk();
-                for child in node.children(&mut cursor) {
-                    if child.kind() != "raw_text" {
-                        continue;
-                    }
-                    let text = &self.content[child.start_byte()..child.end_byte()];
-                    let (grammar, query) = if kind == "script_element" {
-                        (
-                            tree_sitter_javascript::LANGUAGE.into(),
-                            tree_sitter_javascript::HIGHLIGHT_QUERY,
-                        )
-                    } else {
-                        (
-                            tree_sitter_css::LANGUAGE.into(),
-                            tree_sitter_css::HIGHLIGHTS_QUERY,
-                        )
-                    };
-                    let mut parser = Parser::new();
-                    if parser.set_language(&grammar).is_err() {
-                        continue;
-                    }
-                    let Some(tree) = parser.parse(text, None) else {
-                        continue;
-                    };
-                    let offset = child.start_byte();
-                    let local_start = start.saturating_sub(offset);
-                    let local_end = end.saturating_sub(offset).min(text.len());
-                    if local_start < local_end {
-                        run_query(
-                            &grammar,
-                            query,
-                            &tree,
-                            text,
-                            local_start,
-                            local_end,
-                            offset,
-                            spans,
-                        );
-                    }
-                }
+        for block in &self.vue_blocks {
+            let local_start = start.saturating_sub(block.offset);
+            let local_end = end.saturating_sub(block.offset).min(block.len);
+            if local_start >= local_end {
+                continue;
             }
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                stack.push(child);
-            }
+            let text = &self.content[block.offset..block.offset + block.len];
+            run_query(
+                &block.grammar,
+                block.query,
+                &block.tree,
+                text,
+                local_start,
+                local_end,
+                block.offset,
+                spans,
+            );
         }
     }
 
@@ -521,6 +533,72 @@ fn markdown_inline_tree(content: &str, block_tree: &Tree) -> Option<Tree> {
         .ok()?;
     parser.set_included_ranges(&ranges).ok()?;
     parser.parse(content, None)
+}
+
+fn parse_vue_blocks(content: &str, block_tree: &Tree) -> Vec<VueBlock> {
+    let mut blocks = Vec::new();
+    let mut stack = vec![block_tree.root_node()];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if kind == "script_element" || kind == "style_element" {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() != "raw_text" {
+                    continue;
+                }
+                let text = &content[child.start_byte()..child.end_byte()];
+                let start_tag = &content[node.start_byte()..child.start_byte()];
+                let (grammar, query) = if kind == "script_element" {
+                    if vue_lang(start_tag, "tsx") {
+                        (
+                            tree_sitter_typescript::LANGUAGE_TSX.into(),
+                            tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                        )
+                    } else if vue_lang(start_tag, "ts") {
+                        (
+                            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+                            tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                        )
+                    } else {
+                        (
+                            tree_sitter_javascript::LANGUAGE.into(),
+                            tree_sitter_javascript::HIGHLIGHT_QUERY,
+                        )
+                    }
+                } else {
+                    (
+                        tree_sitter_css::LANGUAGE.into(),
+                        tree_sitter_css::HIGHLIGHTS_QUERY,
+                    )
+                };
+                let mut parser = Parser::new();
+                if parser.set_language(&grammar).is_err() {
+                    continue;
+                }
+                let Some(tree) = parser.parse(text, None) else {
+                    continue;
+                };
+                blocks.push(VueBlock {
+                    offset: child.start_byte(),
+                    len: text.len(),
+                    grammar,
+                    query,
+                    tree,
+                });
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    blocks
+}
+
+fn vue_lang(start_tag: &str, lang: &str) -> bool {
+    start_tag.contains(&format!("lang=\"{lang}\""))
+        || start_tag.contains(&format!("lang='{lang}'"))
+        || start_tag.contains(&format!("lang={lang}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -807,6 +885,34 @@ mod tests {
                 .iter()
                 .any(|fold| fold.start_line == 1 && fold.end_line >= 3),
             "falta el fold de alpha: {folds:?}"
+        );
+    }
+
+    #[test]
+    fn parsed_shares_the_document_content_instead_of_copying_it() {
+        let document = Document::from_text(Path::new("shared.rs"), "fn main() {}\n");
+        let parsed = document.parse().expect("parse");
+        assert!(Arc::ptr_eq(parsed.content_arc(), &document.content));
+        assert!(Arc::ptr_eq(
+            parsed.line_starts_ref(),
+            document.line_starts()
+        ));
+    }
+
+    #[test]
+    fn vue_preparses_typescript_and_css_blocks() {
+        let source = "<template><div/></template>\n<script lang=\"ts\">\ninterface Foo { value: number }\n</script>\n<style>.x { color: red; }</style>\n";
+        let parsed = Parsed::new(Language::Vue, source).expect("vue");
+        let spans = parsed.highlight_lines(0, source.lines().count());
+        assert!(
+            spans.iter().any(|span| span.kind == HighlightKind::Keyword),
+            "faltan keywords TS: {spans:?}"
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.kind == HighlightKind::Property),
+            "faltan propiedades CSS: {spans:?}"
         );
     }
 
