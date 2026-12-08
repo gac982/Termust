@@ -4,6 +4,53 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el versionado es [SemVer](https://semver.org/lang/es/).
 
+## [1.7.0] - 2026-12-08
+
+Rendimiento, modularización, seguridad y correcciones de interfaz.
+
+### Added
+
+- Vista de pestañas y overview sin controles de ventana duplicados.
+- Carga asíncrona del visor, editor externo, remotes y credenciales; el hilo
+  GTK deja de bloquearse con I/O.
+- CI para checks de formato/i18n/metadatos y build Flatpak.
+- Chequeo de sincronía entre `flatpak/cargo-sources.json` y `Cargo.lock`.
+
+### Changed
+
+- El panel visible usa wakeups del PTY en vez de un timer de 16 ms; las
+  pestañas ocultas no despiertan.
+- El bucle global de estado pasa a 1 s y la sesión usa un flag `dirty`.
+- El visor comparte `Arc<str>`/`Arc<[usize]>`; folds y outline van al hilo de
+  syntax; el resaltado borra solo el rango anterior.
+- `git diff` corta por bytes/líneas; el historial deduplica en O(1); el panel
+  de archivos ordena con claves cacheadas.
+- i18n: validador con placeholders/fuzzy/escapes y soporte de tablas
+  dinámicas; catálogo sin msgids huérfanos.
+- CSS migrado a variables de libadwaita y `color-mix()`.
+- `main.rs` reducido de ~4.000 a ~1.470 líneas; hooks de test en
+  `app/src/test_hooks/*.inc.rs`.
+
+### Fixed
+
+- Cerrar una división con `Ctrl+D` dejaba la pestaña vacía; ahora el panel
+  restante sigue visible y mapeado.
+- El cambio de idioma no se aplicaba al reiniciar por leer mal el grupo y las
+  comillas del keyfile de GSettings.
+- La vista de pestañas repetía los controles de ventana de la barra principal.
+- El panel de archivos abría en el cwd de la pestaña activa y el historial
+  queda asociado a sus paneles.
+
+### Security
+
+- OSC 7 solo acepta el hostname local, loopback o host vacío.
+- Vault: archivo y WAL/SHM en `0600`; no se cambia el modo de un padre
+  arbitrario.
+- Backups con directorios `0700` y checkpoint WAL antes de copiar.
+- Helper del PTY y shell integration en directorios `0700`.
+- Push HTTPS valida credenciales/UTF-8 antes de lanzar git y limpia FIFOs en
+  todos los errores.
+
 ## [1.6.1] - 2026-12-06
 
 Correcciones de entrada, panel de archivos, historial por pestaña y pegado de

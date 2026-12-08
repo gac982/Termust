@@ -31,19 +31,24 @@
   <content_rating type="oars-1.1"/>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/gac982/Termust/v1.6.1/data/screenshots/terminal.png</image>
+      <image>https://raw.githubusercontent.com/gac982/Termust/v1.7.0/data/screenshots/terminal.png</image>
       <caption>Terminal with the file tree and Markdown viewer</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/gac982/Termust/v1.6.1/data/screenshots/preferences.png</image>
+      <image>https://raw.githubusercontent.com/gac982/Termust/v1.7.0/data/screenshots/preferences.png</image>
       <caption>Preferences for theme, transparency and typography</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/gac982/Termust/v1.6.1/data/screenshots/history.png</image>
+      <image>https://raw.githubusercontent.com/gac982/Termust/v1.7.0/data/screenshots/history.png</image>
       <caption>Command history with search</caption>
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.7.0" date="2026-12-08">
+      <description>
+        <p>Performance, modularization, security hardening and UI fixes: event-driven terminal wakeups, background I/O, shared viewer content, safer OSC 7/vault handling and language switching.</p>
+      </description>
+    </release>
     <release version="1.6.1" date="2026-12-06">
       <description>
         <p>Fixes tab overview window controls and keeps the session cwd when a path contains a percent sign.</p>
