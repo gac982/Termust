@@ -11,7 +11,7 @@ __termust_osc7() {
     # parser no lo confunda con percent-encoding.
     p=${p//$'\a'/}
     p=${p//$'\e'/}
-    p=${p//%/%25}
+    p=${p//\%/%25}
     printf '\033]7;file://%s%s\007' "$host" "$p"
 }
 

@@ -300,6 +300,13 @@ mod tests {
     }
 
     #[test]
+    fn percent_25_decodes_to_a_literal_percent() {
+        let mut s = OscScanner::new();
+        s.feed(b"\x1b]7;file://host/home/u/a%2520b\x07");
+        assert_eq!(s.cwd(), Some(&PathBuf::from("/home/u/a%20b")));
+    }
+
+    #[test]
     fn prompt_marks_and_exit_code() {
         let mut s = OscScanner::new();
         s.feed(b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07");

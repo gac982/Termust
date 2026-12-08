@@ -18,6 +18,16 @@ fn run_shell(
     home: &Path,
     shim: &Path,
 ) -> String {
+    run_shell_at(shell, extra_env, home, shim, home)
+}
+
+fn run_shell_at(
+    shell: &str,
+    extra_env: Vec<(OsString, OsString)>,
+    home: &Path,
+    shim: &Path,
+    cwd: &Path,
+) -> String {
     let si = termust_host_exec::materialize_in(shim).unwrap();
     let cmd = termust_host_exec::shell_command(Path::new(shell), &si, false, None, None);
     let mut env = cmd.env;
@@ -28,7 +38,7 @@ fn run_shell(
     let mut handle = spawner
         .spawn(SpawnSpec {
             argv: cmd.argv,
-            cwd: Some(home.to_path_buf()),
+            cwd: Some(cwd.to_path_buf()),
             env,
             size: Size::new(80, 24),
         })
@@ -58,6 +68,38 @@ fn run_shell(
     }
     let _ = handle.session.kill();
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn shells_escape_percent_in_osc7_cwd() {
+    for shell in ["/usr/bin/bash", "/usr/bin/zsh"] {
+        if !Path::new(shell).exists() {
+            continue;
+        }
+        let root = temp_dir(&format!("percent-{}", shell.rsplit('/').next().unwrap()));
+        let home = root.join("home");
+        let dir = root.join("a%20b");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let extra = if shell.ends_with("zsh") {
+            vec![(
+                OsString::from("TERMUST_ORIGINAL_ZDOTDIR"),
+                home.as_os_str().to_owned(),
+            )]
+        } else {
+            Vec::new()
+        };
+        let out = run_shell_at(shell, extra, &home, &root.join("si"), &dir);
+        assert!(
+            out.contains("a%2520b"),
+            "shell {shell}: el '%' no se codificó: {out:?}"
+        );
+        assert!(
+            !out.contains("a%20b%25"),
+            "shell {shell}: se agregó un '%25' al final: {out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[test]
