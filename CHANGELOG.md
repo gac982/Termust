@@ -4,6 +4,42 @@ Todos los cambios notables de este proyecto se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el versionado es [SemVer](https://semver.org/lang/es/).
 
+## [1.7.1] - 2026-12-09
+
+Hotfix de la revisión post-1.7.0.
+
+### Fixed
+
+- El foco de teclado vuelve al panel activo al cambiar de pestaña o panel,
+  dividir, y al cerrar el visor o el panel Git.
+- zsh conserva `ZDOTDIR` (ya no lo exporta vacío); bash y zsh emiten
+  `OSC 133;C` aunque el comando se omita del historial.
+- El hub PTY se recupera tras backpressure (sin `ENOENT` de epoll), conserva
+  el orden FIFO y no pierde chunks al cerrar; las pestañas ocultas siguen
+  drenando `Exited` y cambios de agentes.
+- La caché de queries de tree-sitter distingue TypeScript de TSX.
+- El pegado elimina ESC/C0/C1 y no se puede evadir con marcadores anidados.
+- La importación de historial conserva la ejecución más reciente y aplica el
+  tope en lote, sin reconstrucciones O(N²) en el hilo GTK.
+- Seguridad de remotes: `GIT_TERMINAL_PROMPT` llega al host, FIFOs con RAII,
+  credenciales zeroizadas, validación de usuario/ruta SSH y `GIT_SSH_COMMAND`
+  ya no se fuerza a `ssh`.
+- Release/CI: validación del tag y de la versión contra `Cargo.toml`,
+  restauración de `set -e`, sin `dmesg` público y gate completo en el SDK
+  GNOME 51.
+- Correcciones medias: DPI en métricas Cairo, parser `.po` multilínea,
+  strings de i18n, cobertura del visor en arquitectura, `NOTICE`, keymap,
+  límites de sesión, cierre ordenado del `SessionSaver`, `host-pty`, contraste
+  de pestañas y licencia de Zenburn.
+
+### Changed
+
+- `git_async` ejecuta cada tarea en un solo hilo (`spawn_bg`) y aplica el
+  resultado en el hilo GTK.
+- `host-pty` usa escrituras no bloqueantes con `POLLOUT`, colas acotadas y
+  flush final con timeout, para que Ctrl+C siga funcionando con la salida
+  backpressureada.
+
 ## [1.7.0] - 2026-12-08
 
 Rendimiento, modularización, seguridad y correcciones de interfaz.
