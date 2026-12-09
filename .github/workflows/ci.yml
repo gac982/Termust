@@ -68,6 +68,7 @@ jobs:
       - name: Verify
         run: |
           set -uo pipefail
+          set +e
           flatpak run --command=sh --share=network \
             --filesystem="$GITHUB_WORKSPACE" \
             --env=GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
@@ -80,6 +81,7 @@ jobs:
               ./scripts/ci/verify.sh
             ' 2>&1 | tee /tmp/verify.log
           code=${PIPESTATUS[0]}
+          set -e
           if [ "$code" -ne 0 ]; then
             {
               echo '### Verify failed'
