@@ -67,7 +67,7 @@ jobs:
 
       - name: Verify
         run: |
-          set -euo pipefail
+          set -uo pipefail
           flatpak run --command=sh --share=network \
             --filesystem="$GITHUB_WORKSPACE" \
             --env=GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
@@ -78,7 +78,20 @@ jobs:
               export CARGO_TARGET_DIR=/tmp/termust-target
               git config --global --add safe.directory "$GITHUB_WORKSPACE"
               ./scripts/ci/verify.sh
-            '
+            ' 2>&1 | tee /tmp/verify.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo '### Verify failed'
+              echo '```'
+              tail -80 /tmp/verify.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            tail -40 /tmp/verify.log | while IFS= read -r line; do
+              echo "::error title=Verify failed::$line"
+            done
+            exit "$code"
+          fi
 
   flatpak:
     name: Build Flatpak
