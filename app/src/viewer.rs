@@ -7,7 +7,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 use termust_syntax::{
@@ -613,18 +612,17 @@ impl Viewer {
         self.spinner.start();
         let path = path.to_path_buf();
         let viewer_path = path.clone();
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-viewer-load".into())
-            .spawn(move || {
-                let _ = tx.send(Document::load(&path));
-            });
-        let id = crate::git_async::listen(self.self_weak.clone(), rx, move |viewer, result| {
-            viewer.open_poll.set(None);
-            if viewer.current_path.borrow().as_deref() == Some(viewer_path.as_path()) {
-                viewer.apply_document(&viewer_path, result);
-            }
-        });
+        let id = crate::git_async::spawn_bg(
+            "termust-viewer-load",
+            self.self_weak.clone(),
+            move || Document::load(&path),
+            move |viewer, result| {
+                viewer.open_poll.set(None);
+                if viewer.current_path.borrow().as_deref() == Some(viewer_path.as_path()) {
+                    viewer.apply_document(&viewer_path, result);
+                }
+            },
+        );
         self.open_poll.set(Some(id));
     }
 
@@ -777,23 +775,23 @@ impl Viewer {
         let content = document.content.clone();
         let line_starts = document.line_starts().clone();
         let language = document.language;
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-syntax".into())
-            .spawn(move || {
-                let payload = Parsed::from_shared(language, content, line_starts).map(|parsed| {
+        let id = crate::git_async::spawn_bg(
+            "termust-syntax",
+            self.self_weak.clone(),
+            move || {
+                Parsed::from_shared(language, content, line_starts).map(|parsed| {
                     // folds/outline recorren el árbol completo: hacerlo antes de
                     // volver al hilo GTK.
                     let folds = parsed.folds();
                     let outline = parsed.outline();
                     (parsed, folds, outline)
-                });
-                let _ = tx.send(payload);
-            });
-        let id = crate::git_async::listen(self.self_weak.clone(), rx, |viewer, parsed| {
-            viewer.poll.set(None);
-            viewer.apply_parsed(parsed);
-        });
+                })
+            },
+            |viewer, parsed| {
+                viewer.poll.set(None);
+                viewer.apply_parsed(parsed);
+            },
+        );
         self.poll.set(Some(id));
     }
 

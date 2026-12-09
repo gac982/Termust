@@ -185,6 +185,23 @@ fn forwards_outer_resize_to_the_inner_pty() {
 }
 
 #[test]
+fn ctrl_c_is_relayed_while_output_is_backpressured() {
+    let mut h = Harness::spawn(&["/bin/sh", "-c", "stty -echo; printf READY; yes"]);
+    let ready = h.read_until("READY", Duration::from_secs(3));
+    assert!(ready.contains("READY"));
+    // No leer la salida: `yes` llena el PTY de transporte y la cola del
+    // helper. Si el relay bloqueara la escritura, no leería stdin y Ctrl+C
+    // nunca llegaría al shell.
+    std::thread::sleep(Duration::from_millis(400));
+    h.write(&[3]);
+    let code = h.wait(Duration::from_secs(4));
+    assert!(
+        code.is_some(),
+        "el helper quedó bloqueado escribiendo con el lector detenido"
+    );
+}
+
+#[test]
 fn closing_the_outer_pty_stops_the_host_shell() {
     let mut h = Harness::spawn(&["/bin/sh", "-c", "stty -echo; printf READY; sleep 30"]);
     let ready = h.read_until("READY", Duration::from_secs(3));

@@ -6,7 +6,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::mpsc;
 use std::time::Duration;
 use termust_core::history::{
     parse_bash_history, parse_zsh_history, HistoryEntry, HistoryIndex, HistorySource,
@@ -406,23 +405,22 @@ impl HistoryController {
             return;
         }
         self.importing.set(true);
-        let (tx, rx) = mpsc::channel();
         let home = self.home.clone();
-        let _ = std::thread::Builder::new()
-            .name("termust-history".into())
-            .spawn(move || {
-                let _ = tx.send(import_histories(&home));
-            });
-        crate::git_async::listen(self.self_weak.clone(), rx, |controller, entries| {
-            {
-                let mut index = controller.index.borrow_mut();
-                index.insert_batch(entries);
-            }
-            controller.imported.set(true);
-            if controller.open.get() {
-                controller.refresh();
-            }
-        });
+        crate::git_async::spawn_bg(
+            "termust-history",
+            self.self_weak.clone(),
+            move || import_histories(&home),
+            |controller, entries| {
+                {
+                    let mut index = controller.index.borrow_mut();
+                    index.insert_batch(entries);
+                }
+                controller.imported.set(true);
+                if controller.open.get() {
+                    controller.refresh();
+                }
+            },
+        );
     }
 }
 

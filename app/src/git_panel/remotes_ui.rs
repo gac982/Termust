@@ -49,21 +49,20 @@ impl GitPanel {
                 let name_value = name_value.clone();
                 let weak = weak.clone();
                 let dialog = dialog_clone.clone();
-                let (tx, rx) = mpsc::channel();
-                let _ = std::thread::Builder::new()
-                    .name("termust-remote-remove".into())
-                    .spawn(move || {
-                        let _ = tx.send(crate::remotes::remove_remote(&repo_root, &name_value));
-                    });
-                listen(weak, rx, move |panel, result| match result {
-                    Ok(()) => {
-                        dialog.close();
-                        panel.refresh();
-                    }
-                    Err(error) => {
-                        panel.toast.add_toast(libadwaita::Toast::new(&error));
-                    }
-                });
+                spawn_bg(
+                    "termust-remote-remove",
+                    weak,
+                    move || crate::remotes::remove_remote(&repo_root, &name_value),
+                    move |panel, result| match result {
+                        Ok(()) => {
+                            dialog.close();
+                            panel.refresh();
+                        }
+                        Err(error) => {
+                            panel.toast.add_toast(libadwaita::Toast::new(&error));
+                        }
+                    },
+                );
             });
             line.append(&remove);
             row.set_child(Some(&line));
@@ -110,25 +109,20 @@ impl GitPanel {
                 let weak = weak.clone();
                 let dialog = dialog_clone.clone();
                 let toast = toast.clone();
-                let (tx, rx) = mpsc::channel();
-                let _ = std::thread::Builder::new()
-                    .name("termust-remote-add".into())
-                    .spawn(move || {
-                        let _ = tx.send(crate::remotes::add_remote(
-                            &repo_root,
-                            &name_value,
-                            &url_value,
-                        ));
-                    });
-                listen(weak, rx, move |panel, result| match result {
-                    Ok(()) => {
-                        dialog.close();
-                        panel.refresh();
-                    }
-                    Err(error) => {
-                        toast.add_toast(libadwaita::Toast::new(&error));
-                    }
-                });
+                spawn_bg(
+                    "termust-remote-add",
+                    weak,
+                    move || crate::remotes::add_remote(&repo_root, &name_value, &url_value),
+                    move |panel, result| match result {
+                        Ok(()) => {
+                            dialog.close();
+                            panel.refresh();
+                        }
+                        Err(error) => {
+                            toast.add_toast(libadwaita::Toast::new(&error));
+                        }
+                    },
+                );
             });
         }
         dialog.set_child(Some(&content));

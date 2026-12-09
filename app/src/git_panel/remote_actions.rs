@@ -43,15 +43,10 @@ impl GitPanel {
             let origin_for_load = origin.clone();
             let repo_root = repo.root.clone();
             let remote_name = remote.name.clone();
-            let (tx, rx) = mpsc::channel();
-            let _ = std::thread::Builder::new()
-                .name("termust-vault-load".into())
-                .spawn(move || {
-                    let _ = tx.send(crate::remotes::load_credentials(&origin_for_load));
-                });
-            listen(
+            spawn_bg(
+                "termust-vault-load",
                 self.self_weak.clone(),
-                rx,
+                move || crate::remotes::load_credentials(&origin_for_load),
                 move |panel, result| match result {
                     Ok(Some(credentials)) => panel.start_push(
                         repo_root.clone(),
@@ -122,24 +117,21 @@ impl GitPanel {
             let origin_for_save = origin.clone();
             let user_for_save = user.clone();
             let secret_bytes = zeroize::Zeroizing::new(pass.as_bytes().to_vec());
-            let (tx, rx) = mpsc::channel();
-            let _ = std::thread::Builder::new()
-                .name("termust-vault-save".into())
-                .spawn(move || {
-                    let _ = tx.send(crate::remotes::save_credentials(
-                        &origin_for_save,
-                        &user_for_save,
-                        secret_bytes.as_slice(),
-                    ));
-                });
             let repo_root = repo_root.clone();
             let remote = remote.clone();
             let branch = branch.clone();
             let user = user.clone();
             let pass = pass.clone();
-            listen(
+            spawn_bg(
+                "termust-vault-save",
                 Rc::downgrade(&panel),
-                rx,
+                move || {
+                    crate::remotes::save_credentials(
+                        &origin_for_save,
+                        &user_for_save,
+                        secret_bytes.as_slice(),
+                    )
+                },
                 move |panel, result| match result {
                     Ok(()) => panel.start_push(
                         repo_root.clone(),
@@ -172,30 +164,23 @@ impl GitPanel {
         self.set_busy(true);
         self.push_button.set_sensitive(false);
         self.last_push.replace(None);
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-git-push".into())
-            .spawn(move || {
-                let _ = tx.send(crate::remotes::push(
-                    &repo_root,
-                    &remote,
-                    &branch,
-                    transport,
-                    credentials,
-                ));
-            });
-        listen(self.self_weak.clone(), rx, |panel, result| {
-            panel.set_busy(false);
-            panel.push_button.set_sensitive(true);
-            match &result {
-                Ok(message) => {
-                    panel.toast.add_toast(libadwaita::Toast::new(message));
-                    panel.refresh();
+        spawn_bg(
+            "termust-git-push",
+            self.self_weak.clone(),
+            move || crate::remotes::push(&repo_root, &remote, &branch, transport, credentials),
+            |panel, result| {
+                panel.set_busy(false);
+                panel.push_button.set_sensitive(true);
+                match &result {
+                    Ok(message) => {
+                        panel.toast.add_toast(libadwaita::Toast::new(message));
+                        panel.refresh();
+                    }
+                    Err(error) => panel.show_error(error),
                 }
-                Err(error) => panel.show_error(error),
-            }
-            panel.last_push.replace(Some(result));
-        });
+                panel.last_push.replace(Some(result));
+            },
+        );
     }
 
     pub fn push_now_for_test(self: &Rc<Self>) {

@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
 
 type Callback = Box<dyn FnOnce(Box<dyn Any>)>;
 
@@ -20,13 +19,19 @@ thread_local! {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Espera el primer resultado de `rx` en un hilo y lo aplica en el hilo GTK
-/// cuando llega. No hay polling ni timers.
-pub(crate) fn listen<W: 'static, T: Send + 'static>(
+/// Ejecuta `work` en un solo hilo de fondo y aplica el resultado en el hilo
+/// GTK. Evita el patrón de dos hilos (worker + espera) y libera el callback
+/// automáticamente si el `spawn` falla.
+pub(crate) fn spawn_bg<W, T>(
+    name: &str,
     weak: Weak<W>,
-    rx: mpsc::Receiver<T>,
-    apply: impl Fn(&Rc<W>, T) + 'static,
-) -> u64 {
+    work: impl FnOnce() -> T + Send + 'static,
+    apply: impl FnOnce(&Rc<W>, T) + 'static,
+) -> u64
+where
+    W: 'static,
+    T: Send + 'static,
+{
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     CALLBACKS.with(|callbacks| {
         callbacks.borrow_mut().insert(
@@ -42,25 +47,20 @@ pub(crate) fn listen<W: 'static, T: Send + 'static>(
         );
     });
 
-    let _ = std::thread::Builder::new()
-        .name("termust-bg-wait".into())
-        .spawn(move || match rx.recv() {
-            Ok(value) => {
-                glib::MainContext::default().invoke(move || {
-                    let callback = CALLBACKS.with(|callbacks| callbacks.borrow_mut().remove(&id));
-                    if let Some(callback) = callback {
-                        callback(Box::new(value));
-                    }
-                });
-            }
-            Err(_) => {
-                glib::MainContext::default().invoke(move || {
-                    CALLBACKS.with(|callbacks| {
-                        callbacks.borrow_mut().remove(&id);
-                    });
-                });
-            }
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let value = work();
+            glib::MainContext::default().invoke(move || {
+                let callback = CALLBACKS.with(|callbacks| callbacks.borrow_mut().remove(&id));
+                if let Some(callback) = callback {
+                    callback(Box::new(value));
+                }
+            });
         });
+    if spawned.is_err() {
+        cancel(id);
+    }
     id
 }
 
@@ -78,13 +78,16 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn listen_applies_on_the_main_context_without_polling() {
+    fn spawn_bg_applies_on_the_main_context_without_polling() {
         let context = glib::MainContext::default();
         let owner = Rc::new(Cell::new(None::<i32>));
         let weak = Rc::downgrade(&owner);
-        let (tx, rx) = mpsc::channel();
-        let _id = listen(weak, rx, |owner, value| owner.set(Some(value)));
-        tx.send(42).unwrap();
+        let _id = spawn_bg(
+            "termust-test-bg",
+            weak,
+            || 42,
+            |owner, value| owner.set(Some(value)),
+        );
         let deadline = Instant::now() + Duration::from_secs(2);
         while owner.get().is_none() && Instant::now() < deadline {
             context.iteration(true);

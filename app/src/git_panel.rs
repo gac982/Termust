@@ -1,6 +1,6 @@
 //! Panel de git local: status, staging, diff y commit.
 
-use crate::git_async::listen;
+use crate::git_async::spawn_bg;
 use crate::git_host::HostGitRunner;
 use crate::i18n;
 use gtk4 as gtk;
@@ -8,7 +8,6 @@ use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::mpsc;
 use std::sync::Arc;
 use termust_git_local::{
     commit_hint, split_staged_indexed, ChangeKind, Diff, Git, Repo, RepoStatus,
@@ -434,24 +433,23 @@ impl GitPanel {
         self.repo_generation.set(generation);
         let git = self.git.clone();
         let cwd = cwd.to_path_buf();
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-git".into())
-            .spawn(move || {
-                let result = git
-                    .discover(&cwd)
-                    .and_then(|repo| git.status(&repo).map(|status| (repo, status)));
-                let _ = tx.send(result);
-            });
-        listen(self.self_weak.clone(), rx, move |panel, result| {
-            if panel.repo_generation.get() != generation {
-                return;
-            }
-            match result {
-                Ok((repo, status)) => panel.apply_status(repo, status),
-                Err(error) => panel.show_error(&error.to_string()),
-            }
-        });
+        spawn_bg(
+            "termust-git",
+            self.self_weak.clone(),
+            move || {
+                git.discover(&cwd)
+                    .and_then(|repo| git.status(&repo).map(|status| (repo, status)))
+            },
+            move |panel, result| {
+                if panel.repo_generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok((repo, status)) => panel.apply_status(repo, status),
+                    Err(error) => panel.show_error(&error.to_string()),
+                }
+            },
+        );
     }
 
     fn apply_status(self: &Rc<Self>, repo: Repo, status: RepoStatus) {
@@ -483,18 +481,17 @@ impl GitPanel {
         let root = repo.root.clone();
         self.repo.replace(Some(repo));
         self.status.replace(Some(status));
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-git-remotes".into())
-            .spawn(move || {
-                let _ = tx.send(crate::remotes::list_remotes(&root));
-            });
-        listen(self.self_weak.clone(), rx, |panel, result| match result {
-            Ok(remotes) => {
-                panel.remotes.replace(remotes);
-            }
-            Err(error) => eprintln!("termust: remotes: {error}"),
-        });
+        spawn_bg(
+            "termust-git-remotes",
+            self.self_weak.clone(),
+            move || crate::remotes::list_remotes(&root),
+            |panel, result| match result {
+                Ok(remotes) => {
+                    panel.remotes.replace(remotes);
+                }
+                Err(error) => eprintln!("termust: remotes: {error}"),
+            },
+        );
     }
 
     fn render_files(&self, status: &RepoStatus) {
@@ -584,21 +581,20 @@ impl GitPanel {
         self.diff_path.set_text(&path.display().to_string());
         let git = self.git.clone();
         let cap = self.diff_cap.get();
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-git-diff".into())
-            .spawn(move || {
-                let _ = tx.send(git.diff(&repo, Some(&path), staged, cap));
-            });
-        listen(self.self_weak.clone(), rx, move |panel, result| {
-            if panel.diff_generation.get() != generation {
-                return;
-            }
-            match result {
-                Ok(diff) => panel.apply_diff(diff),
-                Err(error) => panel.show_error(&error.to_string()),
-            }
-        });
+        spawn_bg(
+            "termust-git-diff",
+            self.self_weak.clone(),
+            move || git.diff(&repo, Some(&path), staged, cap),
+            move |panel, result| {
+                if panel.diff_generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(diff) => panel.apply_diff(diff),
+                    Err(error) => panel.show_error(&error.to_string()),
+                }
+            },
+        );
     }
 
     fn apply_diff(&self, diff: Diff) {
@@ -635,23 +631,21 @@ impl GitPanel {
         self.set_busy(true);
         let git = self.git.clone();
         let paths = paths.to_vec();
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-git-stage".into())
-            .spawn(move || {
-                let result = git
-                    .stage(&repo, &paths)
-                    .and_then(|_| git.status(&repo).map(|status| (repo.clone(), status)));
-                let _ = tx.send(result);
-            });
-        let weak = self.self_weak.clone();
-        listen(weak, rx, |panel, result| {
-            panel.set_busy(false);
-            match result {
-                Ok((repo, status)) => panel.apply_status(repo, status),
-                Err(error) => panel.show_error(&error.to_string()),
-            }
-        });
+        spawn_bg(
+            "termust-git-stage",
+            self.self_weak.clone(),
+            move || {
+                git.stage(&repo, &paths)
+                    .and_then(|_| git.status(&repo).map(|status| (repo.clone(), status)))
+            },
+            |panel, result| {
+                panel.set_busy(false);
+                match result {
+                    Ok((repo, status)) => panel.apply_status(repo, status),
+                    Err(error) => panel.show_error(&error.to_string()),
+                }
+            },
+        );
     }
 
     fn unstage_paths(self: &Rc<Self>, paths: &[PathBuf]) {
@@ -662,22 +656,21 @@ impl GitPanel {
         self.set_busy(true);
         let git = self.git.clone();
         let paths = paths.to_vec();
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-git-unstage".into())
-            .spawn(move || {
-                let result = git
-                    .unstage(&repo, &paths)
-                    .and_then(|_| git.status(&repo).map(|status| (repo.clone(), status)));
-                let _ = tx.send(result);
-            });
-        listen(self.self_weak.clone(), rx, |panel, result| {
-            panel.set_busy(false);
-            match result {
-                Ok((repo, status)) => panel.apply_status(repo, status),
-                Err(error) => panel.show_error(&error.to_string()),
-            }
-        });
+        spawn_bg(
+            "termust-git-unstage",
+            self.self_weak.clone(),
+            move || {
+                git.unstage(&repo, &paths)
+                    .and_then(|_| git.status(&repo).map(|status| (repo.clone(), status)))
+            },
+            |panel, result| {
+                panel.set_busy(false);
+                match result {
+                    Ok((repo, status)) => panel.apply_status(repo, status),
+                    Err(error) => panel.show_error(&error.to_string()),
+                }
+            },
+        );
     }
 
     fn commit(self: &Rc<Self>) {
@@ -697,31 +690,31 @@ impl GitPanel {
         self.repo_generation.set(self.repo_generation.get() + 1);
         self.set_busy(true);
         let git = self.git.clone();
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-git-commit".into())
-            .spawn(move || {
-                let result = git.commit(&repo, &message).and_then(|commit| {
+        spawn_bg(
+            "termust-git-commit",
+            self.self_weak.clone(),
+            move || {
+                git.commit(&repo, &message).and_then(|commit| {
                     git.status(&repo)
                         .map(|status| (commit, repo.clone(), status))
-                });
-                let _ = tx.send(result);
-            });
-        listen(self.self_weak.clone(), rx, |panel, result| {
-            panel.set_busy(false);
-            match result {
-                Ok((commit, repo, status)) => {
-                    panel.toast.add_toast(libadwaita::Toast::new(&format!(
-                        "Commit {}",
-                        &commit.oid[..7.min(commit.oid.len())]
-                    )));
-                    panel.subject.set_text("");
-                    panel.body.set_text("");
-                    panel.apply_status(repo, status);
+                })
+            },
+            |panel, result| {
+                panel.set_busy(false);
+                match result {
+                    Ok((commit, repo, status)) => {
+                        panel.toast.add_toast(libadwaita::Toast::new(&format!(
+                            "Commit {}",
+                            &commit.oid[..7.min(commit.oid.len())]
+                        )));
+                        panel.subject.set_text("");
+                        panel.body.set_text("");
+                        panel.apply_status(repo, status);
+                    }
+                    Err(error) => panel.show_error(&error.to_string()),
                 }
-                Err(error) => panel.show_error(&error.to_string()),
-            }
-        });
+            },
+        );
     }
 
     fn message(&self) -> String {

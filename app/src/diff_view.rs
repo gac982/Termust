@@ -8,11 +8,10 @@ use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::mpsc;
 use std::sync::Arc;
 use termust_git_local::{Diff, Git};
 
-use crate::git_async::listen;
+use crate::git_async::spawn_bg;
 use crate::git_host::HostGitRunner;
 use crate::i18n;
 
@@ -150,27 +149,26 @@ impl DiffView {
 
         let git = self.git.clone();
         let staged = self.staged.get();
-        let (tx, rx) = mpsc::channel();
-        let _ = std::thread::Builder::new()
-            .name("termust-file-diff".into())
-            .spawn(move || {
+        spawn_bg(
+            "termust-file-diff",
+            self.self_weak.clone(),
+            move || {
                 let parent = path.parent().unwrap_or(Path::new("."));
-                let outcome = match git.discover(parent) {
+                match git.discover(parent) {
                     Ok(repo) => match git.diff(&repo, Some(&path), staged, CAP) {
                         Ok(diff) => Outcome::Diff(diff),
                         Err(error) => Outcome::Error(error.to_string()),
                     },
                     Err(_) => Outcome::NoRepo,
-                };
-                let _ = tx.send(outcome);
-            });
-
-        listen(self.self_weak.clone(), rx, move |view, outcome| {
-            if view.generation.get() != generation {
-                return;
-            }
-            view.apply(outcome);
-        });
+                }
+            },
+            move |view, outcome| {
+                if view.generation.get() != generation {
+                    return;
+                }
+                view.apply(outcome);
+            },
+        );
     }
 
     pub fn set_staged(self: &Rc<Self>, staged: bool) {

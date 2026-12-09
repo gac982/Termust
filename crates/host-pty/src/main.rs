@@ -9,12 +9,16 @@
 //!
 //! Se invoca como: `termust-host-pty <shell> [args...]`.
 
+use std::collections::VecDeque;
 use std::ffi::CString;
-use std::io::{self, Write};
+use std::io;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+const RELAY_BUFFER: usize = 1024 * 1024;
 
 /// Restaura los atributos del terminal de transporte al salir.
 struct TermiosGuard {
@@ -227,11 +231,66 @@ fn set_winsize(fd: i32, ws: &libc::winsize) {
     }
 }
 
+fn set_nonblocking(fd: i32) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+fn flush_fd(fd: i32, queue: &mut VecDeque<u8>) {
+    while !queue.is_empty() {
+        let data = queue.make_contiguous();
+        let len = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+        if len > 0 {
+            queue.drain(..len as usize);
+            continue;
+        }
+        if len == 0 {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        break;
+    }
+}
+
+fn flush_fd_timeout(fd: i32, queue: &mut VecDeque<u8>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while !queue.is_empty() && Instant::now() < deadline {
+        flush_fd(fd, queue);
+        if queue.is_empty() {
+            break;
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        unsafe {
+            libc::poll(&mut pfd, 1, 50);
+        }
+    }
+}
+
 fn relay(pid: libc::pid_t, master: i32) -> i32 {
+    // Ningún fd puede bloquear al helper: el sandbox puede dejar de leer o
+    // escribir y el relay debe seguir atendiendo el otro sentido.
+    set_nonblocking(0);
+    set_nonblocking(1);
+    set_nonblocking(master);
     let mut buf = [0u8; 65536];
+    let mut to_master: VecDeque<u8> = VecDeque::new();
+    let mut to_stdout: VecDeque<u8> = VecDeque::new();
     let mut last_ws = get_winsize(0);
     let mut status: i32 = 0;
     let mut reaped = false;
+    let mut stdin_open = true;
+    let mut master_open = true;
 
     loop {
         let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
@@ -244,51 +303,121 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
             break;
         }
 
+        let stdin_events = if stdin_open && to_master.len() < RELAY_BUFFER {
+            libc::POLLIN
+        } else {
+            0
+        };
+        let master_events = (if master_open && to_stdout.len() < RELAY_BUFFER {
+            libc::POLLIN
+        } else {
+            0
+        }) | (if to_master.is_empty() {
+            0
+        } else {
+            libc::POLLOUT
+        });
+        let stdout_events = if to_stdout.is_empty() {
+            0
+        } else {
+            libc::POLLOUT
+        };
         let mut fds = [
             libc::pollfd {
                 fd: 0,
-                events: libc::POLLIN,
+                events: stdin_events,
                 revents: 0,
             },
             libc::pollfd {
                 fd: master,
-                events: libc::POLLIN,
+                events: master_events,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: 1,
+                events: stdout_events,
                 revents: 0,
             },
         ];
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, 150) };
-        debug!("poll n={n} in={} out={}", fds[0].revents, fds[1].revents);
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, 150) };
+        debug!(
+            "poll n={n} in={} master={} out={}",
+            fds[0].revents, fds[1].revents, fds[2].revents
+        );
         if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             break;
         }
 
         if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-            let len = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
-            debug!("stdin read len={len}");
-            if len == 0 {
-                // El sandbox cerró el PTY de transporte: el teardown final
-                // cierra el master y señala al grupo.
+            loop {
+                let len = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+                debug!("stdin read len={len}");
+                if len > 0 {
+                    to_master.extend(&buf[..len as usize]);
+                    if to_master.len() >= RELAY_BUFFER {
+                        break;
+                    }
+                    continue;
+                }
+                if len == 0 {
+                    stdin_open = false;
+                    break;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    break;
+                }
+                stdin_open = false;
                 break;
             }
-            if len > 0 {
-                write_all(master, &buf[..len as usize]);
-            } else {
-                let err = io::Error::last_os_error();
-                match err.kind() {
-                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => {}
-                    // EIO/HUP: el otro extremo del PTY de transporte murió.
-                    _ => break,
-                }
+            flush_fd(master, &mut to_master);
+            if !stdin_open {
+                break;
             }
         }
 
+        if fds[1].revents & libc::POLLOUT != 0 {
+            flush_fd(master, &mut to_master);
+        }
+
         if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-            let len = unsafe { libc::read(master, buf.as_mut_ptr().cast(), buf.len()) };
-            if len <= 0 {
-                // EIO: el shell cerró el PTY.
+            loop {
+                let len = unsafe { libc::read(master, buf.as_mut_ptr().cast(), buf.len()) };
+                if len > 0 {
+                    to_stdout.extend(&buf[..len as usize]);
+                    if to_stdout.len() >= RELAY_BUFFER {
+                        break;
+                    }
+                    continue;
+                }
+                if len == 0 {
+                    master_open = false;
+                    break;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    break;
+                }
+                master_open = false;
                 break;
             }
-            write_all(1, &buf[..len as usize]);
+            flush_fd(1, &mut to_stdout);
+            if !master_open {
+                break;
+            }
+        }
+
+        if fds[2].revents & libc::POLLOUT != 0 {
+            flush_fd(1, &mut to_stdout);
+        }
+        if fds[2].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+            break;
         }
 
         if let Some(ws) = get_winsize(0) {
@@ -303,12 +432,13 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
         }
     }
 
-    drain_nonblocking(master);
+    drain_nonblocking(master, &mut to_stdout);
     // Cerrar el master primero: el kernel manda SIGHUP al foreground pgrp
     // (btop, sleep, etc.) aunque no sea hijo directo del shell.
     unsafe {
         libc::close(master);
     }
+    flush_fd_timeout(1, &mut to_stdout, Duration::from_millis(500));
     if !reaped {
         stop_child(pid, &mut status);
     }
@@ -352,33 +482,21 @@ fn wait_bounded(pid: libc::pid_t, status: &mut libc::c_int, timeout: Duration) -
     }
 }
 
-fn drain_nonblocking(master: i32) {
-    unsafe {
-        let flags = libc::fcntl(master, libc::F_GETFL);
-        if flags >= 0 {
-            libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
-    }
+fn drain_nonblocking(master: i32, to_stdout: &mut VecDeque<u8>) {
     let mut buf = [0u8; 8192];
     loop {
         let len = unsafe { libc::read(master, buf.as_mut_ptr().cast(), buf.len()) };
-        if len <= 0 {
-            break;
+        if len > 0 {
+            to_stdout.extend(&buf[..len as usize]);
+            continue;
         }
-        write_all(1, &buf[..len as usize]);
-    }
-}
-
-fn write_all(fd: i32, mut data: &[u8]) {
-    while !data.is_empty() {
-        let len = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
         if len < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            return;
         }
-        data = &data[len as usize..];
+        break;
     }
 }
 
