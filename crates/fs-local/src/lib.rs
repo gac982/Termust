@@ -309,6 +309,10 @@ mod tests {
 
     #[test]
     fn unreadable_dir_is_inert_row() {
+        // root ignora el modo 0000; el sandbox de CI corre como root.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         let dir = TempDir::new("unreadable-row");
         let locked = dir.path().join("locked");
         fs::create_dir(&locked).unwrap();

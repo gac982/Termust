@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use termust_core::tabs::{PaneId, PaneTree, SplitOrientation, MAX_PANES};
 
 pub const SCHEMA_VERSION: u32 = 2;
+const MAX_TABS: usize = 64;
 pub const DEFAULT_WIDTH: i32 = 1024;
 pub const DEFAULT_HEIGHT: i32 = 700;
 
@@ -241,7 +242,7 @@ pub fn rewrite_history(path: &Path, records: &[HistoryRecord]) -> io::Result<()>
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let tmp = tmp_path(path);
-    {
+    let write_result: io::Result<()> = (|| {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -253,9 +254,16 @@ pub fn rewrite_history(path: &Path, records: &[HistoryRecord]) -> io::Result<()>
             file.write_all(b"\n")?;
         }
         file.flush()?;
-        file.sync_all()?;
+        file.sync_all()
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
     }
-    fs::rename(&tmp, path)?;
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
     if let Ok(dir) = File::open(parent) {
         let _ = dir.sync_all();
     }
@@ -314,7 +322,10 @@ pub fn load(path: &Path) -> LoadResult {
         return LoadResult::FutureVersion(session.version);
     }
     if session.version != SCHEMA_VERSION {
-        return LoadResult::Corrupt(format!("schema v{} no soportado", session.version));
+        return LoadResult::Corrupt(termust_i18n::tr_args(
+            "schema v{version} not supported",
+            &[("version", &session.version.to_string())],
+        ));
     }
     match session.into_snapshot() {
         Ok(snapshot) => LoadResult::Loaded(snapshot),
@@ -391,6 +402,9 @@ impl Session {
         if self.tabs.is_empty() {
             return Err(termust_i18n::tr("the session has no tabs"));
         }
+        if self.tabs.len() > MAX_TABS {
+            return Err(termust_i18n::tr("the session has too many tabs"));
+        }
         if self.active_tab >= self.tabs.len() {
             return Err(termust_i18n::tr("active tab out of range"));
         }
@@ -402,10 +416,10 @@ impl Session {
                 return Err(termust_i18n::tr("the tab has more than 4 panes"));
             }
             if !leaves.contains(&tab.active_pane) {
-                return Err("panel activo inexistente".into());
+                return Err(termust_i18n::tr("active pane does not exist"));
             }
             if tab.panes.len() != leaves.len() {
-                return Err("faltan datos de paneles".into());
+                return Err(termust_i18n::tr("missing pane data"));
             }
             let mut panes = Vec::with_capacity(leaves.len());
             let mut seen = std::collections::HashSet::new();
@@ -414,9 +428,11 @@ impl Session {
                     .panes
                     .iter()
                     .find(|pane| pane.id == *leaf)
-                    .ok_or_else(|| format!("falta el panel {leaf}"))?;
+                    .ok_or_else(|| {
+                        termust_i18n::tr_args("missing pane {leaf}", &[("leaf", &leaf.to_string())])
+                    })?;
                 if !seen.insert(pane.id) {
-                    return Err("panel duplicado".into());
+                    return Err(termust_i18n::tr("duplicate pane"));
                 }
                 if pane.cwd.is_empty() {
                     return Err(termust_i18n::tr("empty cwd"));
@@ -432,7 +448,7 @@ impl Session {
                 .iter()
                 .find(|pane| pane.id == tab.active_pane)
                 .map(|pane| pane.cwd.clone())
-                .ok_or_else(|| "panel activo sin cwd".to_string())?;
+                .ok_or_else(|| termust_i18n::tr("active pane has no cwd"))?;
             tabs.push(TabSnapshot {
                 layout,
                 active_pane: tab.active_pane,
@@ -447,7 +463,11 @@ impl Session {
             });
         }
         Ok(SessionSnapshot {
-            window: self.window,
+            window: WindowState {
+                width: self.window.width.clamp(320, 8192),
+                height: self.window.height.clamp(240, 8192),
+                maximized: self.window.maximized,
+            },
             active_tab: self.active_tab,
             tabs,
         })
@@ -482,7 +502,7 @@ impl LayoutNode {
                 second,
             } => {
                 if !ratio.is_finite() {
-                    return Err("ratio no finito".into());
+                    return Err(termust_i18n::tr("ratio is not finite"));
                 }
                 Ok(PaneTree::Split {
                     orientation: orientation.into(),

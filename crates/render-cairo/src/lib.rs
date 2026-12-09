@@ -5,13 +5,15 @@ use std::collections::HashMap;
 
 use cairo::Context;
 use pango::{FontDescription, Layout};
-use pangocairo::functions::{create_layout, show_layout};
+use pangocairo::functions::{context_get_resolution, create_layout, show_layout};
 use termust_core::terminal::{Cell, Color, Rgb, Snapshot};
 use termust_text_render::{resolve_color, CellMetrics, FontSpec, PaintOpts, TextRenderer, Theme};
 
 pub struct CairoRenderer {
-    /// La métrica de "M" es cara (shaping) y no cambia entre frames.
-    metrics: std::cell::RefCell<Option<(String, f64, CellMetrics)>>,
+    /// La métrica de "M" es cara (shaping) y no cambia entre frames. La
+    /// resolución Pango entra en la clave: al mover la ventana a un monitor
+    /// con otro DPI las métricas en píxeles cambian.
+    metrics: std::cell::RefCell<Option<(String, u64, u64, CellMetrics)>>,
 }
 
 impl CairoRenderer {
@@ -22,18 +24,23 @@ impl CairoRenderer {
     }
 
     fn cached_metrics(&self, ctx: &Context, font: &FontSpec) -> CellMetrics {
-        if let Some((family, size, metrics)) = self.metrics.borrow().as_ref() {
-            if family == &font.family && (*size - font.size).abs() < f64::EPSILON {
+        let layout = create_layout(ctx);
+        let resolution = context_get_resolution(&layout.context());
+        let size_bits = font.size.to_bits();
+        let resolution_bits = resolution.to_bits();
+        if let Some((family, size, dpi, metrics)) = self.metrics.borrow().as_ref() {
+            if family == &font.family && *size == size_bits && *dpi == resolution_bits {
                 return *metrics;
             }
         }
-        let metrics = self.measure(ctx, font);
-        *self.metrics.borrow_mut() = Some((font.family.clone(), font.size, metrics));
+        let metrics = Self::measure_with_layout(&layout, font);
+        *self.metrics.borrow_mut() =
+            Some((font.family.clone(), size_bits, resolution_bits, metrics));
         metrics
     }
 
-    fn measure(&self, ctx: &Context, font: &FontSpec) -> CellMetrics {
-        let layout = Self::make_layout(ctx, font, false, false);
+    fn measure_with_layout(layout: &Layout, font: &FontSpec) -> CellMetrics {
+        layout.set_font_description(Some(&Self::font_desc(font, false, false)));
         layout.set_text("M");
         let (w, h) = layout.pixel_size();
         CellMetrics {

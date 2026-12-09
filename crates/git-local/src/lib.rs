@@ -101,11 +101,11 @@ pub fn run_limited_command(
     let mut stdout = child
         .stdout
         .take()
-        .ok_or_else(|| std::io::Error::other("sin stdout"))?;
+        .ok_or_else(|| std::io::Error::other("no stdout"))?;
     let mut stderr = child
         .stderr
         .take()
-        .ok_or_else(|| std::io::Error::other("sin stderr"))?;
+        .ok_or_else(|| std::io::Error::other("no stderr"))?;
     let stderr_reader = std::thread::spawn(move || {
         let mut buffer = Vec::new();
         let _ = stderr.read_to_end(&mut buffer);
@@ -141,9 +141,12 @@ impl GitRunner for ProcessGitRunner {
             .current_dir(cwd)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0");
-        command
-            .output()
-            .map_err(|error| GitError::Io(format!("no se pudo ejecutar git: {error}")))
+        command.output().map_err(|error| {
+            GitError::Io(termust_i18n::tr_args(
+                "could not run git: {error}",
+                &[("error", &error.to_string())],
+            ))
+        })
     }
 
     fn run_limited(
@@ -157,8 +160,12 @@ impl GitRunner for ProcessGitRunner {
             .current_dir(cwd)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0");
-        run_limited_command(command, max_bytes)
-            .map_err(|error| GitError::Io(format!("no se pudo ejecutar git: {error}")))
+        run_limited_command(command, max_bytes).map_err(|error| {
+            GitError::Io(termust_i18n::tr_args(
+                "could not run git: {error}",
+                &[("error", &error.to_string())],
+            ))
+        })
     }
 }
 

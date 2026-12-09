@@ -189,7 +189,7 @@ pub enum KeyMapError {
 impl fmt::Display for KeyMapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            KeyMapError::TooPlain => write!(f, "shortcut needs Ctrl, Alt, Super or a function key"),
+            KeyMapError::TooPlain => write!(f, "shortcut needs Ctrl or a function key"),
             KeyMapError::Reserved => write!(f, "Escape cannot be used as a shortcut"),
             KeyMapError::Conflict(action) => write!(f, "shortcut already used by {action:?}"),
         }
@@ -294,9 +294,14 @@ impl KeyMap {
             return Err(KeyMapError::Reserved);
         }
         // Super y Alt solo quedan para el escritorio (Alt+B/F en shells/TUIs).
-        if chord.mods.logo || (!chord.mods.ctrl && !matches!(chord.key, Key::F(_))) {
+        let alt_without_ctrl = chord.mods.alt && !chord.mods.ctrl;
+        if chord.mods.logo
+            || alt_without_ctrl
+            || (!chord.mods.ctrl && !matches!(chord.key, Key::F(_)))
+        {
             // Shift+Enter es la excepción: inserta un salto de línea.
-            if !(chord.mods.shift && chord.key == Key::Enter) {
+            if !(chord.mods.shift && !chord.mods.alt && !chord.mods.logo && chord.key == Key::Enter)
+            {
                 return Err(KeyMapError::TooPlain);
             }
         }
@@ -696,6 +701,19 @@ mod tests {
         assert_eq!(
             map.set(Action::Copy, KeyEvent::new(Key::Escape, Mods::ctrl())),
             Err(KeyMapError::Reserved)
+        );
+        assert_eq!(
+            map.set(
+                Action::Copy,
+                KeyEvent::new(
+                    Key::F(1),
+                    Mods {
+                        alt: true,
+                        ..Mods::default()
+                    }
+                )
+            ),
+            Err(KeyMapError::TooPlain)
         );
         assert!(map
             .set(Action::Copy, KeyEvent::new(Key::F(5), Mods::none()))

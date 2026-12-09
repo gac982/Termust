@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n;
 
 impl TabManager {
     /// Pestañas en orden, con título visible, cwd y cuál está activa.
@@ -118,7 +119,7 @@ impl TabManager {
                         .cwd()
                         .map(|c| c.display().to_string())
                         .unwrap_or_else(|| "?".into());
-                    pane_lines.push(format!("panel {pane}: {cwd}"));
+                    pane_lines.push(format!("{} {pane}: {cwd}", i18n::tr("panel")));
                 }
             }
             updates.push(Update {

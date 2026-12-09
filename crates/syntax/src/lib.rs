@@ -604,7 +604,7 @@ fn vue_lang(start_tag: &str, lang: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn run_query(
     grammar: &tree_sitter::Language,
-    source: &str,
+    source: &'static str,
     tree: &Tree,
     text: &str,
     start: usize,
@@ -641,17 +641,22 @@ fn run_query(
 
 /// Compilar una query S-expression es caro y el texto es constante: se
 /// cachea por lenguaje de consulta para no repetirlo en cada scroll.
-fn cached_query(grammar: &tree_sitter::Language, source: &str) -> Option<Arc<Query>> {
-    static QUERIES: OnceLock<Mutex<HashMap<String, Arc<Query>>>> = OnceLock::new();
+fn cached_query(grammar: &tree_sitter::Language, source: &'static str) -> Option<Arc<Query>> {
+    // La gramática forma parte de la clave: TypeScript y TSX comparten los
+    // mismos textos de query, pero el Query compilado no es intercambiable.
+    type QueryKey = (tree_sitter::Language, &'static str);
+    type QueryCache = HashMap<QueryKey, Arc<Query>>;
+    static QUERIES: OnceLock<Mutex<QueryCache>> = OnceLock::new();
     let queries = QUERIES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (grammar.clone(), source);
     if let Ok(guard) = queries.lock() {
-        if let Some(query) = guard.get(source) {
+        if let Some(query) = guard.get(&key) {
             return Some(query.clone());
         }
     }
     let query = Arc::new(Query::new(grammar, source).ok()?);
     let mut guard = queries.lock().ok()?;
-    Some(guard.entry(source.to_string()).or_insert(query).clone())
+    Some(guard.entry(key).or_insert(query).clone())
 }
 
 fn classify(capture: &str) -> Option<HighlightKind> {
@@ -752,6 +757,21 @@ mod tests {
         let first = cached_query(&grammar, source).expect("query");
         let second = cached_query(&grammar, source).expect("query");
         assert!(std::sync::Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn queries_are_not_shared_between_typescript_and_tsx() {
+        let ts: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        let tsx: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TSX.into();
+        let source = tree_sitter_typescript::HIGHLIGHTS_QUERY;
+        let ts_query = cached_query(&ts, source).expect("typescript query");
+        let tsx_query = cached_query(&tsx, source).expect("tsx query");
+        assert!(
+            !std::sync::Arc::ptr_eq(&ts_query, &tsx_query),
+            "TS y TSX compartieron el Query compilado"
+        );
+        let again = cached_query(&tsx, source).expect("tsx query cached");
+        assert!(std::sync::Arc::ptr_eq(&tsx_query, &again));
     }
 
     impl TempDir {

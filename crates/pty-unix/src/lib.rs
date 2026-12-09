@@ -18,9 +18,9 @@ use termust_core::terminal::Size;
 
 const WAKE_TOKEN: Token = Token(0);
 const READ_BUF: usize = 65536;
+const EVENT_QUEUE: usize = 64;
 /// Tope de bytes en cola hacia el consumidor antes de dejar de leer el PTY.
 const MAX_PENDING_OUT: usize = 4 * 1024 * 1024;
-const EVENT_QUEUE: usize = 64;
 
 enum HubCmd {
     Add {
@@ -55,6 +55,9 @@ struct Entry {
     pending_write: VecDeque<u8>,
     /// READABLE registrado (se apaga bajo backpressure).
     reading: bool,
+    /// El fd está registrado en el poll. Tras deregister hay que usar
+    /// `register`, no `reregister` (epoll devuelve ENOENT).
+    registered: bool,
 }
 
 pub struct UnixPtySpawner {
@@ -386,7 +389,10 @@ fn set_interest(poll: &mut Poll, entry: &mut Entry, token: usize) {
     let fd = entry.file.as_raw_fd();
     let mut source = SourceFd(&fd);
     if !entry.reading && !write {
-        let _ = poll.registry().deregister(&mut source);
+        if entry.registered {
+            let _ = poll.registry().deregister(&mut source);
+            entry.registered = false;
+        }
         return;
     }
     let interest = match (entry.reading, write) {
@@ -395,9 +401,31 @@ fn set_interest(poll: &mut Poll, entry: &mut Entry, token: usize) {
         (true, true) => Interest::READABLE | Interest::WRITABLE,
         (false, false) => unreachable!(),
     };
-    let _ = poll
-        .registry()
-        .reregister(&mut source, Token(token), interest);
+    let result = if entry.registered {
+        poll.registry()
+            .reregister(&mut source, Token(token), interest)
+    } else {
+        poll.registry()
+            .register(&mut source, Token(token), interest)
+    };
+    match result {
+        Ok(()) => entry.registered = true,
+        Err(error) if entry.registered => {
+            // Si el fd ya no estaba registrado (p. ej. tras un deregister),
+            // reregister devuelve ENOENT. Reintentar register evita dejar el
+            // PTY congelado para siempre.
+            match poll
+                .registry()
+                .register(&mut source, Token(token), interest)
+            {
+                Ok(()) => entry.registered = true,
+                Err(retry) => {
+                    eprintln!("termust-pty: set_interest failed: {error}; retry: {retry}")
+                }
+            }
+        }
+        Err(error) => eprintln!("termust-pty: set_interest failed: {error}"),
+    }
 }
 
 /// Vacía la cola de escritura sin bloquear el hub.
@@ -440,12 +468,16 @@ fn drain_out(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize)
         };
         let mut disconnected = false;
         let mut sent = false;
-        while let Some(chunk) = entry.pending_out.front().cloned() {
-            match entry.tx.try_send(PtyEvent::Output(chunk.clone())) {
+        while let Some(chunk) = entry.pending_out.pop_front() {
+            let len = chunk.len();
+            match entry.tx.try_send(PtyEvent::Output(chunk)) {
                 Ok(()) => {
-                    entry.pending_out.pop_front();
-                    entry.pending_bytes = entry.pending_bytes.saturating_sub(chunk.len());
+                    entry.pending_bytes = entry.pending_bytes.saturating_sub(len);
                     sent = true;
+                }
+                Err(std::sync::mpsc::TrySendError::Full(PtyEvent::Output(chunk))) => {
+                    entry.pending_out.push_front(chunk);
+                    break;
                 }
                 Err(std::sync::mpsc::TrySendError::Full(_)) => break,
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
@@ -469,6 +501,26 @@ fn drain_out(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize)
     }
     if disconnected {
         close_entry(poll, entries, token, true, None);
+    }
+}
+
+/// Envía un evento sin bloquear el hilo del hub. Si la cola está llena, un
+/// hilo corto espera a que el consumidor drene; el hub sigue atendiendo el
+/// resto de los PTY.
+fn send_event(tx: &SyncSender<PtyEvent>, wake: &WakeSlot, event: PtyEvent) {
+    match tx.try_send(event) {
+        Ok(()) => wake.wake(),
+        Err(std::sync::mpsc::TrySendError::Full(event)) => {
+            let tx = tx.clone();
+            let wake = wake.clone();
+            let _ = std::thread::Builder::new()
+                .name("termust-pty-event".into())
+                .spawn(move || {
+                    let _ = tx.send(event);
+                    wake.wake();
+                });
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {}
     }
 }
 
@@ -501,6 +553,7 @@ fn handle_cmd(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, cmd: HubCmd)
                         pending_bytes: 0,
                         pending_write: VecDeque::new(),
                         reading: true,
+                        registered: true,
                     },
                 );
                 // Drain output/EOF that may have arrived before registration.
@@ -575,18 +628,25 @@ fn read_entry(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize
         let Some(entry) = entries.get_mut(&token) else {
             break;
         };
+        // Si ya hay salida pendiente, encolar detrás para no reordenar el
+        // stream. Nunca descartar los chunks ya leídos del PTY.
+        if !entry.pending_out.is_empty() {
+            entry.pending_bytes += chunk.len();
+            entry.pending_out.push_back(chunk);
+            continue;
+        }
         match entry.tx.try_send(PtyEvent::Output(chunk)) {
             Ok(()) => {
                 sent = true;
             }
-            Err(std::sync::mpsc::TrySendError::Full(event)) => {
-                if let PtyEvent::Output(chunk) = event {
-                    entry.pending_bytes += chunk.len();
-                    entry.pending_out.push_back(chunk);
-                }
+            Err(std::sync::mpsc::TrySendError::Full(PtyEvent::Output(chunk))) => {
+                entry.pending_bytes += chunk.len();
+                entry.pending_out.push_back(chunk);
                 // Consumidor lento: dejar de leer este PTY (backpressure).
                 entry.reading = false;
-                break;
+            }
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                entry.reading = false;
             }
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
                 close = Some(true);
@@ -604,11 +664,9 @@ fn read_entry(poll: &mut Poll, entries: &mut HashMap<usize, Entry>, token: usize
         }
         set_interest(poll, entry, token);
     }
-
     if let Some(msg) = error {
         if let Some(e) = entries.get(&token) {
-            let _ = e.tx.send(PtyEvent::Error(msg));
-            e.wake.wake();
+            send_event(&e.tx, &e.wake, PtyEvent::Error(msg));
         }
     }
 
@@ -630,19 +688,17 @@ fn close_entry(
     let fd = entry.file.as_raw_fd();
     let mut source = SourceFd(&fd);
     let _ = poll.registry().deregister(&mut source);
-    // Drenar la salida que quedó en el buffer del PTY antes de cerrar el fd:
-    // si se cierra primero, el consumidor pierde las últimas líneas.
+    if kill {
+        let _ = entry.child.kill();
+    }
+    // Drenar la salida que quedó en el buffer del PTY antes de cerrar el fd.
+    // Se agrega a pending_out para conservar el orden: lo que ya está en la
+    // cola del consumidor salió antes que esto.
     let mut buf = [0u8; READ_BUF];
     loop {
         match entry.file.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => {
-                let chunk = buf[..n].to_vec();
-                if entry.tx.try_send(PtyEvent::Output(chunk.clone())).is_err() {
-                    entry.pending_bytes += chunk.len();
-                    entry.pending_out.push_back(chunk);
-                }
-            }
+            Ok(n) => entry.pending_out.push_back(buf[..n].to_vec()),
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::Interrupted =>
@@ -654,22 +710,43 @@ fn close_entry(
     }
     match known {
         Some(code) => {
-            let _ = entry.tx.send(PtyEvent::Exited(code));
-            entry.wake.wake();
+            if entry.pending_out.is_empty() {
+                send_event(&entry.tx, &entry.wake, PtyEvent::Exited(code));
+            } else {
+                // La cola puede estar llena; entregar en un hilo corto para
+                // no bloquear el hub y no perder los bytes pendientes.
+                let pending = entry.pending_out;
+                let tx = entry.tx.clone();
+                let wake = entry.wake.clone();
+                let _ = std::thread::Builder::new()
+                    .name("termust-pty-flush".into())
+                    .spawn(move || {
+                        for chunk in pending {
+                            if tx.send(PtyEvent::Output(chunk)).is_err() {
+                                return;
+                            }
+                        }
+                        let _ = tx.send(PtyEvent::Exited(code));
+                        wake.wake();
+                    });
+            }
         }
         None => {
             // No bloquear el hub esperando al hijo: se cosecha en un hilo
-            // corto y el consumidor recibe Exited cuando termina.
+            // corto y el consumidor recibe la salida pendiente y Exited.
             let mut child = entry.child;
-            if kill {
-                let _ = child.kill();
-            }
+            let pending = entry.pending_out;
             let tx = entry.tx.clone();
             let wake = entry.wake.clone();
             let _ = std::thread::Builder::new()
                 .name("termust-pty-reap".into())
                 .spawn(move || {
                     let code = child.wait().ok().and_then(|status| status.code());
+                    for chunk in pending {
+                        if tx.send(PtyEvent::Output(chunk)).is_err() {
+                            return;
+                        }
+                    }
                     let _ = tx.send(PtyEvent::Exited(code));
                     wake.wake();
                 });
@@ -694,6 +771,10 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::time::{Duration, Instant};
+
+    /// Los tests de backpressure inundan la CPU/PTY; serializarlos evita
+    /// timeouts espurios cuando el resto de los tests corre en paralelo.
+    static HEAVY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn spec(argv: &[&str]) -> SpawnSpec {
         SpawnSpec {
@@ -803,6 +884,9 @@ mod tests {
 
     #[test]
     fn a_stalled_consumer_does_not_freeze_other_ptys() {
+        let _guard = HEAVY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let spawner = UnixPtySpawner::new().unwrap();
         let mut noisy = spawner.spawn(spec(&["/bin/sh", "-c", "yes"])).unwrap();
         // El receptor de `noisy` no se lee: su cola se llena a propósito.
@@ -833,6 +917,54 @@ mod tests {
             "el PTY tranquilo quedó congelado por el flood; out={:?}",
             String::from_utf8_lossy(&out)
         );
+    }
+
+    #[test]
+    fn backpressure_recovers_and_preserves_bytes() {
+        let _guard = HEAVY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let spawner = UnixPtySpawner::new().unwrap();
+        let mut handle = spawner
+            .spawn(spec(&[
+                "/bin/sh",
+                "-c",
+                "python3 -c 'import sys; sys.stdout.buffer.write(b\"A\"*4200000); sys.stdout.buffer.write(b\"\\nEND-MARK\\n\")'",
+            ]))
+            .unwrap();
+        // No leer durante 400 ms: se llena la cola de 4 MiB y el hub deja de
+        // leer el PTY. Al drenar debe reregistrarse y entregar el resto.
+        std::thread::sleep(Duration::from_millis(400));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut out = Vec::new();
+        while Instant::now() < deadline {
+            match handle.events.recv_timeout(Duration::from_millis(200)) {
+                Ok(PtyEvent::Output(bytes)) => {
+                    out.extend_from_slice(&bytes);
+                    if out.windows(8).any(|window| window == b"END-MARK") {
+                        break;
+                    }
+                }
+                Ok(PtyEvent::Error(e)) => panic!("pty error: {e}"),
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(
+            out.windows(8).any(|window| window == b"END-MARK"),
+            "el PTY no se recuperó tras backpressure ({} bytes)",
+            out.len()
+        );
+        let marker = out
+            .windows(8)
+            .position(|window| window == b"END-MARK")
+            .expect("END-MARK");
+        let a_count = out[..marker].iter().filter(|byte| **byte == b'A').count();
+        assert_eq!(
+            a_count, 4_200_000,
+            "se perdieron o duplicaron bytes: {a_count}"
+        );
+        let _ = handle.session.kill();
     }
 
     #[test]

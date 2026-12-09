@@ -160,9 +160,12 @@ fn main() {
 }
 
 unsafe fn child_fail(what: &str) -> ! {
-    let err = io::Error::last_os_error();
-    let msg = format!("termust-host-pty: {what}: {err}\n");
-    libc::write(2, msg.as_ptr().cast(), msg.len());
+    // Después de fork() no se puede asignar memoria ni usar format!.
+    let prefix = b"termust-host-pty: ";
+    let suffix = b" failed\n";
+    libc::write(2, prefix.as_ptr().cast(), prefix.len());
+    libc::write(2, what.as_ptr().cast(), what.len());
+    libc::write(2, suffix.as_ptr().cast(), suffix.len());
     libc::_exit(127);
 }
 
@@ -228,9 +231,16 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
     let mut buf = [0u8; 65536];
     let mut last_ws = get_winsize(0);
     let mut status: i32 = 0;
+    let mut reaped = false;
 
     loop {
-        if unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == pid {
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if waited == pid {
+            reaped = true;
+            break;
+        }
+        if waited < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+            reaped = true;
             break;
         }
 
@@ -299,7 +309,9 @@ fn relay(pid: libc::pid_t, master: i32) -> i32 {
     unsafe {
         libc::close(master);
     }
-    stop_child(pid, &mut status);
+    if !reaped {
+        stop_child(pid, &mut status);
+    }
     exit_code(status)
 }
 

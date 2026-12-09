@@ -33,6 +33,16 @@ use input::{
     write_mouse,
 };
 
+fn scroll_log() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("TERMUST_SCROLL_LOG").is_some())
+}
+
+fn mouse_log() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("TERMUST_MOUSE_LOG").is_some())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct GridSize {
     rows: usize,
@@ -254,7 +264,7 @@ impl TerminalView {
                 let state = controller.current_event_state();
                 let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
                 let prompt = engine.borrow().prompt().state;
-                if std::env::var_os("TERMUST_SCROLL_LOG").is_some() {
+                if scroll_log() {
                     eprintln!(
                         "termust-scroll: dy={dy} shift={shift} mouse={} alt={} prompt={prompt:?}",
                         m_modes.reports_mouse(),
@@ -274,7 +284,7 @@ impl TerminalView {
                     } else {
                         MouseButton::WheelUp
                     };
-                    if std::env::var_os("TERMUST_SCROLL_LOG").is_some() {
+                    if scroll_log() {
                         eprintln!("termust-scroll: rueda al PTY ({button:?})");
                     }
                     write_mouse(
@@ -289,7 +299,7 @@ impl TerminalView {
                     return glib::Propagation::Stop;
                 }
                 let moved = engine.borrow_mut().scroll(if dy > 0.0 { -3 } else { 3 });
-                if std::env::var_os("TERMUST_SCROLL_LOG").is_some() {
+                if scroll_log() {
                     let after = engine.borrow_mut().snapshot();
                     eprintln!(
                         "termust-scroll: scrollback movido={moved} offset={} (historial {})",
@@ -350,7 +360,7 @@ impl TerminalView {
                     let (row, col) = clamp_cell(cell_at(x, y, m), grid.rows, grid.cols);
                     let m_modes = modes.get();
                     let button = gesture.current_button();
-                    if std::env::var_os("TERMUST_MOUSE_LOG").is_some() {
+                    if mouse_log() {
                         eprintln!(
                             "termust-mouse: press button={button} row={row} col={col} x={x:.1} y={y:.1} cw={:.2} ch={:.2} grid={:?} snap={:?} modes={m_modes:?} shift={shift}",
                             m.width,
@@ -419,7 +429,7 @@ impl TerminalView {
                 click.connect_released(move |gesture, _n_press, x, y| {
                     pointer.set((x, y));
                     if gesture.current_button() == 3 {
-                        if std::env::var_os("TERMUST_MOUSE_LOG").is_some() {
+                        if mouse_log() {
                             eprintln!("termust-mouse: menu contextual x={x:.1} y={y:.1}");
                         }
                         terminal_context_menu(
@@ -460,7 +470,7 @@ impl TerminalView {
                 let pointer = pointer.clone();
                 motion.connect_enter(move |_, x, y| {
                     pointer.set((x, y));
-                    if std::env::var_os("TERMUST_MOUSE_LOG").is_some() {
+                    if mouse_log() {
                         eprintln!("termust-mouse-enter: x={x:.1} y={y:.1}");
                     }
                 });
@@ -489,7 +499,7 @@ impl TerminalView {
                     let m_modes = modes.get();
                     let tracking = m_modes.mouse_motion
                         || (m_modes.mouse_drag && pressed_button.get().is_some());
-                    if std::env::var_os("TERMUST_MOUSE_LOG").is_some() {
+                    if mouse_log() {
                         let mut engine = engine_log.borrow_mut();
                         let snap = engine.snapshot();
                         let prompt = engine.prompt();
@@ -544,6 +554,7 @@ impl TerminalView {
             let last_output = last_output.clone();
             let area_weak = area.downgrade();
             let active = Arc::new(AtomicBool::new(area.is_mapped()));
+            let body_active = active.clone();
             let scheduled = Arc::new(AtomicBool::new(false));
 
             let body: Rc<dyn Fn()> = Rc::new(move || {
@@ -551,7 +562,7 @@ impl TerminalView {
                 while let Ok(ev) = events.try_recv() {
                     match ev {
                         PtyEvent::Output(bytes) => {
-                            if std::env::var_os("TERMUST_SCROLL_LOG").is_some() {
+                            if scroll_log() {
                                 let preview = String::from_utf8_lossy(&bytes);
                                 let preview: String = preview.chars().take(80).collect();
                                 eprintln!("termust-scroll: pty {} bytes: {preview:?}", bytes.len());
@@ -576,7 +587,10 @@ impl TerminalView {
                         }
                     }
                 }
-                if got {
+                // Las pestañas ocultas también drenan: así reciben Exited,
+                // títulos y cambios de agentes en segundo plano. Solo se
+                // evita repintar cuando no están mapeadas.
+                if got && body_active.load(Ordering::Acquire) {
                     if let Some(a) = area_weak.upgrade() {
                         a.queue_draw();
                     }
@@ -587,12 +601,8 @@ impl TerminalView {
             });
 
             {
-                let active = active.clone();
                 let scheduled = scheduled.clone();
                 let wake: termust_core::pty::WakeFn = Arc::new(move || {
-                    if !active.load(Ordering::Acquire) {
-                        return;
-                    }
                     if scheduled.swap(true, Ordering::AcqRel) {
                         return;
                     }
@@ -611,8 +621,7 @@ impl TerminalView {
                 wake_slot.set(wake);
             }
             {
-                // Los paneles ocultos no despiertan: el hub deja los eventos
-                // en cola y se drenan al volver a mapear.
+                // Al mapear, marcar activo y drenar lo que se acumuló.
                 let active = active.clone();
                 let body = body.clone();
                 area.connect_map(move |_| {

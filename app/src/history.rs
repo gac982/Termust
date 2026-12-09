@@ -38,27 +38,27 @@ fn read_history(path: &Path) -> Option<String> {
 }
 
 pub fn import_histories(home: &Path) -> Vec<HistoryEntry> {
-    fn push_unique(
-        out: &mut Vec<HistoryEntry>,
-        seen: &mut HashSet<String>,
-        entries: Vec<HistoryEntry>,
-    ) {
-        for entry in entries {
-            if seen.insert(entry.text.clone()) {
-                out.push(entry);
+    let mut raw = Vec::new();
+    if let Some(text) = read_history(&home.join(".zsh_history")) {
+        raw.extend(parse_zsh_history(&text));
+    }
+    if let Some(text) = read_history(&home.join(".bash_history")) {
+        raw.extend(parse_bash_history(&text));
+    }
+    // Conservar la aparición MÁS RECIENTE de cada comando y truncar en el
+    // hilo de fondo, antes de entregar a la UI.
+    let mut seen = HashSet::new();
+    let mut kept = Vec::new();
+    for entry in raw.into_iter().rev() {
+        if seen.insert(entry.text.clone()) {
+            kept.push(entry);
+            if kept.len() >= termust_core::history::MAX_ENTRIES {
+                break;
             }
         }
     }
-
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(text) = read_history(&home.join(".zsh_history")) {
-        push_unique(&mut out, &mut seen, parse_zsh_history(&text));
-    }
-    if let Some(text) = read_history(&home.join(".bash_history")) {
-        push_unique(&mut out, &mut seen, parse_bash_history(&text));
-    }
-    out
+    kept.reverse();
+    kept
 }
 
 pub type InsertFn = Rc<dyn Fn(String)>;
@@ -416,9 +416,7 @@ impl HistoryController {
         crate::git_async::listen(self.self_weak.clone(), rx, |controller, entries| {
             {
                 let mut index = controller.index.borrow_mut();
-                for entry in entries {
-                    index.insert(entry);
-                }
+                index.insert_batch(entries);
             }
             controller.imported.set(true);
             if controller.open.get() {
@@ -478,6 +476,28 @@ ls -la
         let mut texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
         texts.sort_unstable();
         assert_eq!(texts, vec!["cargo test", "git status", "ls -la"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imports_keep_the_most_recent_duplicate() {
+        let dir = std::env::temp_dir().join(format!(
+            "termust-hist-recent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(".zsh_history"),
+            ": 1700000000:0;git status\n: 1700000001:0;git status\n",
+        )
+        .unwrap();
+        let entries = import_histories(&dir);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].timestamp, 1_700_000_001);
         let _ = fs::remove_dir_all(&dir);
     }
 

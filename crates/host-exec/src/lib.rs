@@ -636,7 +636,7 @@ pub fn editor_argv(
         || !editor.path.is_absolute()
         || (!flatpak && !editor.path.is_file())
     {
-        return Err(HostError::Io("editor no permitido".into()));
+        return Err(HostError::Io(termust_i18n::tr("editor not allowed")));
     }
     let file = fs::canonicalize(file).map_err(|error| HostError::Io(error.to_string()))?;
     let mut argv = Vec::new();
@@ -713,9 +713,17 @@ mod editor_tests {
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.rs");
         fs::write(&file, b"fn main() {}").unwrap();
-        let argv = editor_argv(&editor, &file, false).expect("argv");
+        // El binario real puede no existir en el sandbox de CI; el test de
+        // modo nativo usa un archivo local que sí existe.
+        let local_path = dir.join("code");
+        fs::write(&local_path, b"#!/bin/sh\n").unwrap();
+        let local_editor = Editor {
+            name: "code".into(),
+            path: local_path.clone(),
+        };
+        let argv = editor_argv(&local_editor, &file, false).expect("argv");
         assert_eq!(argv.len(), 2);
-        assert_eq!(argv[0], OsString::from("/usr/bin/code"));
+        assert_eq!(argv[0], local_path.into_os_string());
         assert_eq!(argv[1], fs::canonicalize(&file).unwrap().into_os_string());
 
         let argv = editor_argv(&editor, &file, true).expect("argv flatpak");

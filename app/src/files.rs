@@ -824,7 +824,13 @@ impl FilePanel {
             return;
         }
         if let Some(settings) = &self.settings {
-            let _ = settings.set_boolean("files-show-hidden", hidden);
+            let has_key = settings
+                .settings_schema()
+                .map(|schema| schema.has_key("files-show-hidden"))
+                .unwrap_or(false);
+            if has_key {
+                let _ = settings.set_boolean("files-show-hidden", hidden);
+            }
         }
         self.reload();
     }

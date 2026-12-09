@@ -1,6 +1,7 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use termust_conformance::repo_root;
 
 const ADAPTERS: &[&str] = &[
@@ -17,14 +18,17 @@ const ADAPTERS: &[&str] = &[
     "termust-syntax",
 ];
 
-fn metadata() -> Value {
-    let out = Command::new(env!("CARGO"))
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(repo_root())
-        .output()
-        .expect("cargo metadata");
-    assert!(out.status.success(), "cargo metadata failed");
-    serde_json::from_slice(&out.stdout).expect("metadata json")
+fn metadata() -> &'static Value {
+    static META: OnceLock<Value> = OnceLock::new();
+    META.get_or_init(|| {
+        let out = Command::new(env!("CARGO"))
+            .args(["metadata", "--no-deps", "--format-version", "1"])
+            .current_dir(repo_root())
+            .output()
+            .expect("cargo metadata");
+        assert!(out.status.success(), "cargo metadata failed");
+        serde_json::from_slice(&out.stdout).expect("metadata json")
+    })
 }
 
 fn package<'a>(meta: &'a Value, name: &str) -> &'a Value {
@@ -49,7 +53,7 @@ fn normal_deps(meta: &Value, name: &str) -> Vec<String> {
 #[test]
 fn core_has_no_gtk_io_or_adapter_deps() {
     let meta = metadata();
-    let deps = normal_deps(&meta, "termust-core");
+    let deps = normal_deps(meta, "termust-core");
     for d in &deps {
         assert!(
             !matches!(
@@ -69,7 +73,7 @@ fn core_has_no_gtk_io_or_adapter_deps() {
 fn adapters_do_not_depend_on_ui() {
     let meta = metadata();
     for a in ADAPTERS {
-        let deps = normal_deps(&meta, a);
+        let deps = normal_deps(meta, a);
         assert!(
             !deps.iter().any(|d| d == "termust-ui"),
             "{a} must not depend on termust-ui"
@@ -80,7 +84,7 @@ fn adapters_do_not_depend_on_ui() {
 #[test]
 fn ui_depends_only_on_core_text_render_and_gtk() {
     let meta = metadata();
-    for d in normal_deps(&meta, "termust-ui") {
+    for d in normal_deps(meta, "termust-ui") {
         if d.starts_with("termust-") {
             assert!(
                 matches!(d.as_str(), "termust-core" | "termust-text-render"),
@@ -100,7 +104,7 @@ fn only_app_knows_adapters() {
             if name == *a || name == "termust-app" {
                 continue;
             }
-            let deps = normal_deps(&meta, name);
+            let deps = normal_deps(meta, name);
             assert!(
                 !deps.iter().any(|d| d == a),
                 "{name} must not depend on adapter {a}; only termust-app may"
@@ -113,7 +117,7 @@ fn only_app_knows_adapters() {
 fn adapters_do_not_depend_on_other_adapters() {
     let meta = metadata();
     for a in ADAPTERS {
-        for d in normal_deps(&meta, a) {
+        for d in normal_deps(meta, a) {
             assert!(
                 !ADAPTERS.contains(&d.as_str()),
                 "{a} must not depend on adapter {d}"
@@ -192,6 +196,7 @@ fn viewer_and_syntax_have_no_write_path() {
     let root = repo_root();
     let mut files = walk(&root.join("crates/syntax/src"));
     files.push(root.join("app/src/viewer.rs"));
+    files.extend(walk(&root.join("app/src/viewer")));
     const FORBIDDEN: &[&str] = &[
         "fs::write",
         "File::create",

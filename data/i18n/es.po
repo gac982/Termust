@@ -82,6 +82,9 @@ msgstr "Esquema del archivo"
 msgid "File panel"
 msgstr "Panel de archivos"
 
+msgid "panel"
+msgstr "panel"
+
 msgid "Files in ~/.config/termust/themes were ignored."
 msgstr "Los archivos de ~/.config/termust/themes se ignoraron."
 
@@ -593,8 +596,8 @@ msgstr "Hay un proceso en ejecución en este panel. Si lo cierras, se terminará
 msgid "A process is running. Closing it will terminate it."
 msgstr "Hay un proceso en ejecución. Si cierras, se terminará."
 
-msgid "invalid session: {error:?}"
-msgstr "sesión inválida: {error:?}"
+msgid "invalid session: {error}"
+msgstr "sesión inválida: {error}"
 
 msgid "The last command failed"
 msgstr "La última orden falló"
@@ -613,6 +616,30 @@ msgstr "llavero: {error}"
 
 msgid "could not run git: {error}"
 msgstr "no se pudo ejecutar git: {error}"
+
+msgid "schema v{version} not supported"
+msgstr "schema v{version} no soportado"
+
+msgid "active pane does not exist"
+msgstr "el panel activo no existe"
+
+msgid "missing pane data"
+msgstr "faltan datos de paneles"
+
+msgid "missing pane {leaf}"
+msgstr "falta el panel {leaf}"
+
+msgid "duplicate pane"
+msgstr "panel duplicado"
+
+msgid "active pane has no cwd"
+msgstr "el panel activo no tiene cwd"
+
+msgid "ratio is not finite"
+msgstr "el ratio no es finito"
+
+msgid "editor not allowed"
+msgstr "editor no permitido"
 
 msgid "Missing HTTPS credentials for this origin"
 msgstr "Faltan credenciales HTTPS para este origen"
@@ -677,6 +704,9 @@ msgstr "origen inválido"
 msgid "the session has no tabs"
 msgstr "la sesión no tiene pestañas"
 
+msgid "the session has too many tabs"
+msgstr "la sesión tiene demasiadas pestañas"
+
 msgid "active tab out of range"
 msgstr "pestaña activa fuera de rango"
 
@@ -727,6 +757,12 @@ msgstr "host SSH vacío"
 
 msgid "empty SSH user"
 msgstr "usuario SSH vacío"
+
+msgid "empty SSH repository path"
+msgstr "ruta de repositorio SSH vacía"
+
+msgid "invalid SSH user"
+msgstr "usuario SSH inválido"
 
 msgid "the URL cannot start with “-”"
 msgstr "la URL no puede empezar con «-»"

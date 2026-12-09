@@ -95,7 +95,21 @@ impl HistoryIndex {
         self.bytes = 0;
     }
 
-    pub fn insert(&mut self, mut entry: HistoryEntry) {
+    pub fn insert(&mut self, entry: HistoryEntry) {
+        self.insert_no_enforce(entry);
+        self.enforce();
+    }
+
+    /// Inserta un lote y aplica `enforce()` una sola vez. Evita O(N²) al
+    /// importar miles de comandos.
+    pub fn insert_batch(&mut self, entries: impl IntoIterator<Item = HistoryEntry>) {
+        for entry in entries {
+            self.insert_no_enforce(entry);
+        }
+        self.enforce();
+    }
+
+    fn insert_no_enforce(&mut self, mut entry: HistoryEntry) {
         entry.text = entry.text.trim().to_string();
         entry.text_lower = entry.text.to_lowercase();
         if entry.text.is_empty() || entry.text.len() > MAX_ENTRY_BYTES {
@@ -132,14 +146,13 @@ impl HistoryIndex {
                 .insert(entry.text.clone(), self.entries.len());
             self.entries.push(entry);
         }
-        self.enforce();
     }
 
     /// Marca un comando como usado (LRU) al insertarlo en el prompt.
     pub fn touch(&mut self, text: &str) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.text == text) {
+        if let Some(&pos) = self.positions.get(text) {
             self.clock += 1;
-            entry.last_used = self.clock;
+            self.entries[pos].last_used = self.clock;
         }
     }
 
@@ -350,15 +363,18 @@ pub enum HistoryInsertError {
     MultilineWithoutBracketedPaste,
 }
 
-/// Marcadores que un texto pegado podría usar para cerrar el modo paste e
-/// inyectar comandos. Se eliminan del cuerpo antes de enviarlo.
-const PASTE_START: &str = "\x1b[200~";
-const PASTE_END: &str = "\x1b[201~";
-
-/// Quita los marcadores de bracketed paste del texto pegado.
+/// Quita controles peligrosos (incluido ESC y CSI 8-bit) del texto pegado
+/// para impedir que rompa bracketed paste (`\x1b[201~`) o inyecte secuencias
+/// VT. Se conservan solo `\t`, `\n` y `\r` como controles C0.
 pub fn sanitize_paste(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.contains(PASTE_START) || text.contains(PASTE_END) {
-        std::borrow::Cow::Owned(text.replace(PASTE_START, "").replace(PASTE_END, ""))
+    let is_unsafe = |ch: char| {
+        let code = ch as u32;
+        (code < 0x20 && !matches!(ch, '\t' | '\n' | '\r'))
+            || code == 0x7f
+            || (0x80..=0x9f).contains(&code)
+    };
+    if text.chars().any(is_unsafe) {
+        std::borrow::Cow::Owned(text.chars().filter(|&ch| !is_unsafe(ch)).collect())
     } else {
         std::borrow::Cow::Borrowed(text)
     }
@@ -492,6 +508,22 @@ mod tests {
     }
 
     #[test]
+    fn insert_batch_enforces_once_and_keeps_latest() {
+        let mut index = HistoryIndex::new();
+        let entries = (0..=MAX_ENTRIES).map(|i| session(&format!("batch-{i}"), "/"));
+        index.insert_batch(entries);
+        assert_eq!(index.len(), MAX_ENTRIES);
+        assert!(!index
+            .search("batch-0", 5)
+            .iter()
+            .any(|e| e.text == "batch-0"));
+        assert!(index
+            .search("batch-10000", 5)
+            .iter()
+            .any(|e| e.text == "batch-10000"));
+    }
+
+    #[test]
     fn bytes_cap_is_respected() {
         let mut index = HistoryIndex::new();
         let chunk = "x".repeat(100_000);
@@ -544,7 +576,19 @@ mod tests {
         assert!(!text.contains("hi\x1b[201~"));
 
         let payload = clipboard_paste_payload("a\x1b[200~b", false);
-        assert_eq!(payload, b"ab");
+        assert_eq!(payload, b"a[200~b");
+        assert!(!payload.contains(&0x1b));
+    }
+
+    #[test]
+    fn nested_paste_end_cannot_bypass_sanitization() {
+        let evil = "echo hi\x1b[20\x1b[201~1~; id\n\u{009b}201~";
+        let payload = clipboard_paste_payload(evil, true);
+        let body = &payload[6..payload.len() - 6];
+        assert!(!body.windows(6).any(|window| window == b"\x1b[201~"));
+        assert!(!body.contains(&0x1b));
+        assert!(!body.contains(&0x9b));
+        assert!(body.contains(&b'\n'));
     }
 
     #[test]

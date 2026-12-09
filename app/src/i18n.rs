@@ -20,6 +20,29 @@ pub fn init() {
 /// corre antes de que GLib arranque hilos, y `gio::Settings` podría hacerlo.
 fn stored_language() -> Option<String> {
     stored_language_from(&gtk::glib::user_config_dir().join("glib-2.0/settings/keyfile"))
+        .or_else(dconf_language)
+}
+
+/// En Linux nativo GSettings usa dconf, no el keyfile de Flatpak. Se lee con
+/// el cliente `dconf` antes de que GLib arranque hilos; si no está, se ignora.
+fn dconf_language() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let output = std::process::Command::new("dconf")
+            .args(["read", "/io/github/termust/Termust/language"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = String::from_utf8(output.stdout).ok()?;
+        let value = value.trim().trim_matches(['\'', '"']);
+        (!value.is_empty()).then(|| value.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 fn stored_language_from(path: &std::path::Path) -> Option<String> {

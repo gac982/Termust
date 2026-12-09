@@ -946,8 +946,8 @@ impl TabManager {
         let entry = &self.entries[index];
         let active = self.model.borrow().get(entry.id).map(|tab| tab.active_pane);
         if let Some(pane) = active {
-            if let Some(_view) = entry.panes.get(&pane) {
-                // test: no grab
+            if let Some(view) = entry.panes.get(&pane) {
+                view.grab_focus();
             }
         }
     }

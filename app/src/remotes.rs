@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use termust_git_remote::{
     map_push_error, parse_remotes, push_args, push_env, remote_add_args, remote_remove_args,
@@ -28,26 +30,35 @@ pub fn vault_path() -> Result<PathBuf, String> {
 /// del host vía `secret-tool` (se crea la clave la primera vez).
 pub fn master_key() -> Result<MasterKey, String> {
     if let Ok(hex) = std::env::var("TERMUST_VAULT_KEY") {
+        let hex = zeroize::Zeroizing::new(hex);
         return MasterKey::from_hex(&hex).map_err(|error| error.to_string());
     }
-    let lookup = secret_tool(
+    let mut lookup = secret_tool(
         &["lookup", "service", "termust", "account", "vault-master"],
         None,
     )?;
+    let stdout = zeroize::Zeroizing::new(std::mem::take(&mut lookup.stdout));
     let stderr = String::from_utf8_lossy(&lookup.stderr);
-    // `secret-tool` sale con 1 y sin stderr cuando no hay clave. Cualquier
-    // otro fallo (keyring bloqueado, sin D-Bus) NO debe regenerar la clave:
-    // eso dejaría el vault existente ilegible.
-    if !lookup.status.success() && (lookup.status.code() != Some(1) || !stderr.trim().is_empty()) {
+    // `secret-tool` sale con 1, sin stdout ni stderr, cuando no hay clave.
+    // Cualquier otro fallo (keyring bloqueado, sin D-Bus, valor corrupto) NO
+    // debe regenerar la clave: eso dejaría el vault existente ilegible.
+    let missing = lookup.status.code() == Some(1) && stderr.trim().is_empty() && stdout.is_empty();
+    if !lookup.status.success() && !missing {
         return Err(i18n::tr(
             "Could not read the vault key from the keyring; not regenerating it",
         ));
     }
-    let value = zeroize::Zeroizing::new(String::from_utf8_lossy(&lookup.stdout).trim().to_string());
-    if value.len() == 64 {
+    if !missing {
+        let value = zeroize::Zeroizing::new(String::from_utf8_lossy(&stdout).trim().to_string());
+        if value.len() != 64 {
+            return Err(i18n::tr(
+                "Could not read the vault key from the keyring; not regenerating it",
+            ));
+        }
         return MasterKey::from_hex(&value).map_err(|error| error.to_string());
     }
     let key = MasterKey::generate().map_err(|error| error.to_string())?;
+    let hex = zeroize::Zeroizing::new(key.to_hex());
     let stored = secret_tool(
         &[
             "store",
@@ -57,7 +68,7 @@ pub fn master_key() -> Result<MasterKey, String> {
             "account",
             "vault-master",
         ],
-        Some(key.to_hex().as_bytes()),
+        Some(hex.as_bytes()),
     )?;
     if !stored.status.success() {
         return Err(i18n::tr("Could not store the new vault key in the keyring"));
@@ -136,8 +147,8 @@ pub fn remove_remote(cwd: &Path, name: &str) -> Result<(), String> {
 
 fn run_git(cwd: &Path, args: &[&str]) -> Result<Output, String> {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    let output = termust_host_exec::host_command("git", &args, Some(cwd))
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let env = [(OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0"))];
+    let output = termust_host_exec::host_command_with_env("git", &args, Some(cwd), &env)
         .output()
         .map_err(|error| {
             i18n::tr_args(
@@ -185,17 +196,19 @@ pub fn push(
     let Some((username, secret)) = credentials else {
         return Err(i18n::tr("Missing HTTPS credentials for this origin"));
     };
-    let password = secret
-        .as_str()
-        .map_err(|error| error.to_string())?
-        .to_string();
+    let password = zeroize::Zeroizing::new(
+        secret
+            .as_str()
+            .map_err(|error| error.to_string())?
+            .to_string(),
+    );
 
-    let (script, user_fifo, pass_fifo) = askpass_files()?;
+    let (script, guard) = askpass_files()?;
     let env = push_env(
         Transport::Https,
         Some(&script),
-        Some(&user_fifo),
-        Some(&pass_fifo),
+        Some(&guard.user),
+        Some(&guard.pass),
     );
     let child = match termust_host_exec::host_command_with_env("git", &args, Some(cwd), &env)
         .stdout(Stdio::piped())
@@ -204,34 +217,46 @@ pub fn push(
     {
         Ok(child) => child,
         Err(error) => {
-            cleanup_askpass(&user_fifo, &pass_fifo);
             return Err(i18n::tr_args(
                 "could not run git: {error}",
                 &[("error", &error.to_string())],
             ));
         }
     };
-    let user_writer = user_fifo.clone();
-    let pass_writer = pass_fifo.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let user_writer = guard.user.clone();
+    let pass_writer = guard.pass.clone();
+    let writer_done = done.clone();
     let writer = std::thread::spawn(move || {
-        write_fifo(&user_writer, username.as_bytes())?;
-        write_fifo(&pass_writer, password.as_bytes())
+        write_fifo(&user_writer, username.as_bytes(), &writer_done)?;
+        write_fifo(&pass_writer, password.as_bytes(), &writer_done)
     });
     let output = match child.wait_with_output() {
         Ok(output) => output,
         Err(error) => {
+            done.store(true, Ordering::Release);
             let _ = writer.join();
-            cleanup_askpass(&user_fifo, &pass_fifo);
             return Err(i18n::tr_args(
                 "git push: {error}",
                 &[("error", &error.to_string())],
             ));
         }
     };
+    done.store(true, Ordering::Release);
     let fifo_result = writer.join().unwrap_or(Err(i18n::tr("askpass failed")));
-    cleanup_askpass(&user_fifo, &pass_fifo);
-    fifo_result?;
-    finish_push(output)
+    // El error real de git (rechazo, auth, host key) es el accionable; el
+    // del FIFO es secundario. Si git terminó bien, no hay nada que reportar.
+    let push_result = finish_push(output);
+    match push_result {
+        Ok(message) => {
+            let _ = fifo_result;
+            Ok(message)
+        }
+        Err(error) => {
+            let _ = fifo_result;
+            Err(error)
+        }
+    }
 }
 
 fn finish_push(output: Output) -> Result<String, String> {
@@ -266,13 +291,45 @@ case "$1" in
 esac
 "#;
 
-fn askpass_files() -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    let dir = state_dir()?;
-    let script = dir.join("askpass.sh");
-    std::fs::write(&script, ASKPASS).map_err(|error| error.to_string())?;
+struct FifoGuard {
+    user: PathBuf,
+    pass: PathBuf,
+}
+
+impl Drop for FifoGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.user);
+        let _ = std::fs::remove_file(&self.pass);
+    }
+}
+
+fn askpass_files() -> Result<(PathBuf, FifoGuard), String> {
+    askpass_files_in(&state_dir()?)
+}
+
+fn askpass_files_in(dir: &Path) -> Result<(PathBuf, FifoGuard), String> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
+
+    let script = dir.join("askpass.sh");
+    if std::fs::read_to_string(&script).ok().as_deref() != Some(ASKPASS) {
+        let id = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let tmp = dir.join(format!("askpass-{id}.tmp"));
+        std::fs::write(&tmp, ASKPASS).map_err(|error| error.to_string())?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        std::fs::rename(&tmp, &script).map_err(|error| error.to_string())?;
+    }
+
     let id = format!(
         "{}-{}",
         std::process::id(),
@@ -281,14 +338,13 @@ fn askpass_files() -> Result<(PathBuf, PathBuf, PathBuf), String> {
             .unwrap_or_default()
             .as_nanos()
     );
-    let user = dir.join(format!("user-{id}.fifo"));
-    let pass = dir.join(format!("pass-{id}.fifo"));
-    make_fifo(&user)?;
-    if let Err(error) = make_fifo(&pass) {
-        let _ = std::fs::remove_file(&user);
-        return Err(error);
-    }
-    Ok((script, user, pass))
+    let guard = FifoGuard {
+        user: dir.join(format!("user-{id}.fifo")),
+        pass: dir.join(format!("pass-{id}.fifo")),
+    };
+    make_fifo(&guard.user)?;
+    make_fifo(&guard.pass)?;
+    Ok((script, guard))
 }
 
 fn make_fifo(path: &Path) -> Result<(), String> {
@@ -306,12 +362,15 @@ fn make_fifo(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_fifo(path: &Path, data: &[u8]) -> Result<(), String> {
+fn write_fifo(path: &Path, data: &[u8], done: &AtomicBool) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| i18n::tr("invalid FIFO path"))?;
     let mut fd = -1;
     for _ in 0..500 {
+        if done.load(Ordering::Acquire) {
+            return Ok(());
+        }
         // SAFETY: c_path es válido; O_NONBLOCK evita bloquear si git aún no
         // abrió el FIFO para lectura.
         fd = unsafe {
@@ -330,6 +389,11 @@ fn write_fifo(path: &Path, data: &[u8]) -> Result<(), String> {
     }
     let mut written = 0;
     while written < data.len() {
+        if done.load(Ordering::Acquire) {
+            // SAFETY: fd es válido y no se usa después.
+            unsafe { libc::close(fd) };
+            return Ok(());
+        }
         // SAFETY: fd es válido y data/written están dentro del buffer.
         let result =
             unsafe { libc::write(fd, data[written..].as_ptr().cast(), data.len() - written) };
@@ -349,11 +413,6 @@ fn write_fifo(path: &Path, data: &[u8]) -> Result<(), String> {
     // SAFETY: fd fue abierto arriba y no se usa después.
     unsafe { libc::close(fd) };
     Ok(())
-}
-
-fn cleanup_askpass(user: &Path, pass: &Path) {
-    let _ = std::fs::remove_file(user);
-    let _ = std::fs::remove_file(pass);
 }
 
 #[cfg(test)]
@@ -376,15 +435,25 @@ mod tests {
 
     #[test]
     fn askpass_fifos_deliver_without_secret_in_argv() {
-        let (script, user_fifo, pass_fifo) = askpass_files().expect("askpass");
-        let user_writer = user_fifo.clone();
-        let pass_writer = pass_fifo.clone();
+        let dir = std::env::temp_dir().join(format!(
+            "termust-askpass-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let (script, guard) = askpass_files_in(&dir).expect("askpass");
+        let user_writer = guard.user.clone();
+        let pass_writer = guard.pass.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let writer_done = done.clone();
         let writer = std::thread::spawn(move || {
-            write_fifo(&user_writer, b"alice").unwrap();
-            write_fifo(&pass_writer, b"TOKEN-SECRETO").unwrap();
+            write_fifo(&user_writer, b"alice", &writer_done).unwrap();
+            write_fifo(&pass_writer, b"TOKEN-SECRETO", &writer_done).unwrap();
         });
-        let user_fifo_2 = user_fifo.clone();
-        let pass_fifo_2 = pass_fifo.clone();
+        let user_fifo_2 = guard.user.clone();
+        let pass_fifo_2 = guard.pass.clone();
         let script_2 = script.clone();
         let password = std::thread::spawn(move || {
             std::process::Command::new("sh")
@@ -398,8 +467,8 @@ mod tests {
         let output = std::process::Command::new("sh")
             .arg(&script)
             .arg("Username for 'https://example.com': ")
-            .env("TERMUST_ASKPASS_USER_FIFO", &user_fifo)
-            .env("TERMUST_ASKPASS_PASS_FIFO", &pass_fifo)
+            .env("TERMUST_ASKPASS_USER_FIFO", &guard.user)
+            .env("TERMUST_ASKPASS_PASS_FIFO", &guard.pass)
             .output()
             .expect("askpass user");
         let password = password.join().unwrap();
@@ -413,7 +482,6 @@ mod tests {
         );
         // El secreto llega a git por stdout del helper, nunca por argv/env.
         assert!(!script.to_string_lossy().contains("TOKEN-SECRETO"));
-        cleanup_askpass(&user_fifo, &pass_fifo);
-        let _ = std::fs::remove_file(script);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

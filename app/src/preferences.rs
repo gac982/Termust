@@ -112,7 +112,7 @@ impl PreferencesController {
             .build();
         let opacity_row = ActionRow::builder()
             .title(i18n::tr("Background transparency"))
-            .subtitle(i18n::tr(&i18n::tr("Terminal background only; no blur")))
+            .subtitle(i18n::tr("Terminal background only; no blur"))
             .build();
         let opacity_scale = gtk::Scale::with_range(
             gtk::Orientation::Horizontal,

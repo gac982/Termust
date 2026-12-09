@@ -12,7 +12,7 @@ CALL = re.compile(
     r'(?<![A-Za-z0-9_])(?:i18n::|termust_i18n::)?(?:tr|tr_args|ntr)\(\s*"((?:[^"\\]|\\.)*)"',
     re.S,
 )
-PLACEHOLDER = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+PLACEHOLDER = re.compile(r"\{([a-zA-Z0-9_:?]+)\}")
 ACCENTS = "áéíóúñÁÉÍÓÚÑ¿¡"
 
 
@@ -63,33 +63,50 @@ def quoted(line: str, prefix: str) -> str:
 
 
 def parse_po(path: Path) -> tuple[dict[str, str], set[str], set[str]]:
-    """Devuelve traducciones, msgids vacíos/fuzzy y msgids obsoletos."""
+    """Devuelve traducciones, msgids vacíos/fuzzy y msgids obsoletos.
+
+    Una entrada PO puede ocupar varias líneas: msgid "..." seguido de líneas
+    de continuación, y msgstr "..." con sus propias continuaciones. Se cierra
+    al llegar a una línea vacía o al siguiente msgid.
+    """
     translations: dict[str, str] = {}
     invalid: set[str] = set()
     fuzzy = False
+    mode: str | None = None
     current_id: str | None = None
     current_str: str | None = None
+
+    def flush() -> None:
+        nonlocal fuzzy, mode, current_id, current_str
+        if current_id is not None and current_str is not None:
+            if current_id and (not current_str or fuzzy):
+                invalid.add(current_id)
+            translations[current_id] = current_str
+        fuzzy = False
+        mode = None
+        current_id = None
+        current_str = None
+
     for line in path.read_text().splitlines():
         if line.startswith("#~"):
+            flush()
             continue
         if line.startswith("#,") and "fuzzy" in line:
             fuzzy = True
         elif line.startswith("msgid "):
+            flush()
             current_id = quoted(line, "msgid ")
-            current_str = None
+            mode = "id"
         elif line.startswith("msgstr "):
             current_str = quoted(line, "msgstr ")
-            if current_id is not None:
-                if current_id and (not current_str or fuzzy):
-                    invalid.add(current_id)
-                translations[current_id] = current_str
-            current_id = None
-            current_str = None
-            fuzzy = False
-        elif line.startswith('"') and current_id is not None:
+            mode = "str"
+        elif line.startswith('"') and mode == "id" and current_id is not None:
             current_id += quoted(line, "")
-        elif line.startswith('"') and current_str is not None:
+        elif line.startswith('"') and mode == "str" and current_str is not None:
             current_str += quoted(line, "")
+        elif not line.strip():
+            flush()
+    flush()
     return translations, invalid, set()
 
 

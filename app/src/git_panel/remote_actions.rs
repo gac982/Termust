@@ -112,7 +112,7 @@ impl GitPanel {
                 return;
             };
             let user = username.text().to_string();
-            let pass = password.text().to_string();
+            let pass = zeroize::Zeroizing::new(password.text().to_string());
             if user.trim().is_empty() || pass.is_empty() {
                 toast.add_toast(libadwaita::Toast::new(&i18n::tr(
                     "Username and token are required",
@@ -121,7 +121,7 @@ impl GitPanel {
             }
             let origin_for_save = origin.clone();
             let user_for_save = user.clone();
-            let secret_bytes = pass.as_bytes().to_vec();
+            let secret_bytes = zeroize::Zeroizing::new(pass.as_bytes().to_vec());
             let (tx, rx) = mpsc::channel();
             let _ = std::thread::Builder::new()
                 .name("termust-vault-save".into())
@@ -129,7 +129,7 @@ impl GitPanel {
                     let _ = tx.send(crate::remotes::save_credentials(
                         &origin_for_save,
                         &user_for_save,
-                        &secret_bytes,
+                        secret_bytes.as_slice(),
                     ));
                 });
             let repo_root = repo_root.clone();
@@ -148,7 +148,7 @@ impl GitPanel {
                         Transport::Https,
                         Some((
                             user.clone(),
-                            termust_vault::Secret::new(pass.clone().into_bytes()),
+                            termust_vault::Secret::new(pass.as_bytes().to_vec()),
                         )),
                     ),
                     Err(error) => panel.show_error(&error),

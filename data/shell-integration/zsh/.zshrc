@@ -1,12 +1,11 @@
 # Termust: shim de ZDOTDIR (.zshrc).
 # Sourcea el rc del usuario con su ZDOTDIR, instala hooks y restaura ZDOTDIR.
 
-export ZDOTDIR="${TERMUST_ORIGINAL_ZDOTDIR:-$HOME}"
-unset TERMUST_ORIGINAL_ZDOTDIR TERMUST_SHIM_ZDOTDIR
+__termust_orig_zdotdir="${TERMUST_ORIGINAL_ZDOTDIR:-$HOME}"
+export ZDOTDIR="$__termust_orig_zdotdir"
 if [ -f "$ZDOTDIR/.zshrc" ]; then
     . "$ZDOTDIR/.zshrc"
 fi
-export ZDOTDIR="$TERMUST_SHIM_ZDOTDIR"
 
 autoload -Uz add-zsh-hook
 
@@ -42,11 +41,12 @@ __termust_precmd() {
 }
 
 __termust_preexec() {
-    # HIST_IGNORE_SPACE: no guardar en el historial lo que empieza con espacio.
-    if [[ -o hist_ignore_space && "$1" == [[:space:]]* ]]; then
-        return
+    # HIST_IGNORE_SPACE: no guardar en el historial lo que empieza con
+    # espacio, pero 133;C debe emitirse siempre para que el estado del
+    # prompt no quede en AtPrompt mientras corre el comando.
+    if [[ ! -o hist_ignore_space || "$1" != [[:space:]]* ]]; then
+        printf '\033]633;E;%s\007' "$(__termust_clean "$1")"
     fi
-    printf '\033]633;E;%s\007' "$(__termust_clean "$1")"
     printf '\033]133;C\007'
 }
 
@@ -65,4 +65,5 @@ add-zsh-hook precmd __termust_precmd
 add-zsh-hook preexec __termust_preexec
 printf '\033]133;A\007'
 
-export ZDOTDIR="$TERMUST_ORIGINAL_ZDOTDIR"
+# El rc del usuario ya corrió con su ZDOTDIR; si lo cambió, se respeta.
+unset __termust_orig_zdotdir TERMUST_ORIGINAL_ZDOTDIR TERMUST_SHIM_ZDOTDIR

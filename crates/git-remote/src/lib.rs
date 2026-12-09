@@ -163,7 +163,7 @@ fn parse_https(input: &str) -> Result<RemoteSpec, RemoteError> {
 
 fn parse_ssh_url(input: &str) -> Result<RemoteSpec, RemoteError> {
     let rest = &input["ssh://".len()..];
-    let (authority, _path) = match rest.split_once('/') {
+    let (authority, path) = match rest.split_once('/') {
         Some((authority, path)) => (authority, Some(path)),
         None => (rest, None),
     };
@@ -172,13 +172,12 @@ fn parse_ssh_url(input: &str) -> Result<RemoteSpec, RemoteError> {
     }
     let (userinfo, host) = match authority.rsplit_once('@') {
         Some((user, host)) => {
-            if user.is_empty() {
-                return Err(error(&termust_i18n::tr("empty SSH user")));
-            }
+            validate_ssh_user(user)?;
             (Some(user), host)
         }
         None => (None, authority),
     };
+    validate_ssh_path(path)?;
     let host = validate_host(host)?;
     let origin = match userinfo {
         Some(user) => format!("ssh://{user}@{host}"),
@@ -202,14 +201,13 @@ fn parse_scp_like(input: &str) -> Result<RemoteSpec, RemoteError> {
     if path.is_empty() || userhost.contains('/') {
         return Err(error(&termust_i18n::tr("invalid SSH URL")));
     }
+    validate_ssh_path(Some(path))?;
     let (username, host) = userhost.rsplit_once('@').ok_or_else(|| {
         error(&termust_i18n::tr(
             "SSH scp-like URL requires user@host:path",
         ))
     })?;
-    if username.is_empty() {
-        return Err(error(&termust_i18n::tr("empty SSH user")));
-    }
+    validate_ssh_user(username)?;
     let host = validate_host(host)?;
     Ok(RemoteSpec {
         transport: Transport::Ssh,
@@ -244,6 +242,28 @@ fn validate_host(host: &str) -> Result<String, RemoteError> {
         Some(port) => format!("{}:{port}", name.to_ascii_lowercase()),
         None => name.to_ascii_lowercase(),
     })
+}
+
+fn validate_ssh_user(user: &str) -> Result<(), RemoteError> {
+    if user.is_empty()
+        || user.starts_with('-')
+        || user
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, ':' | ';' | '/' | '@'))
+    {
+        return Err(error(&termust_i18n::tr("invalid SSH user")));
+    }
+    Ok(())
+}
+
+fn validate_ssh_path(path: Option<&str>) -> Result<(), RemoteError> {
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return Err(error(&termust_i18n::tr("empty SSH repository path")));
+    };
+    if path.split('/').any(|segment| segment == "..") || path.chars().any(char::is_control) {
+        return Err(error(&termust_i18n::tr("invalid SSH URL")));
+    }
+    Ok(())
 }
 
 pub fn validate_remote_name(name: &str) -> Result<(), RemoteError> {
@@ -308,9 +328,11 @@ pub fn push_env(
     ];
     match transport {
         Transport::Ssh => {
-            // Un GIT_SSH_COMMAND explícito se propaga al host; por defecto ssh.
-            let ssh = std::env::var_os("GIT_SSH_COMMAND").unwrap_or_else(|| OsString::from("ssh"));
-            env.push((OsString::from("GIT_SSH_COMMAND"), ssh));
+            // Solo se propaga un GIT_SSH_COMMAND explícito; si no, git debe
+            // respetar core.sshCommand (y el ssh de Git for Windows).
+            if let Some(ssh) = std::env::var_os("GIT_SSH_COMMAND") {
+                env.push((OsString::from("GIT_SSH_COMMAND"), ssh));
+            }
         }
         Transport::Https => {
             if let Some(askpass) = askpass {
@@ -553,7 +575,10 @@ mod tests {
     #[test]
     fn git_ssh_never_reads_dot_ssh() {
         let env = push_env(Transport::Ssh, None, None, None);
-        assert!(env.contains(&(OsString::from("GIT_SSH_COMMAND"), OsString::from("ssh"))));
+        match std::env::var_os("GIT_SSH_COMMAND") {
+            Some(ssh) => assert!(env.contains(&(OsString::from("GIT_SSH_COMMAND"), ssh))),
+            None => assert!(!env.iter().any(|(key, _)| key == "GIT_SSH_COMMAND")),
+        }
         assert!(!env.iter().any(|(key, value)| {
             key.to_string_lossy().contains(".ssh") || value.to_string_lossy().contains(".ssh")
         }));
@@ -561,6 +586,21 @@ mod tests {
         let production = source.split("#[cfg(test)]").next().unwrap_or("");
         assert!(!production.contains("id_rsa"));
         assert!(!production.contains("id_ed25519"));
+    }
+
+    #[test]
+    fn git_ssh_rejects_option_injection_and_parent_paths() {
+        for url in [
+            "ssh://-oProxyCommand=x@h/r",
+            "ssh://user@host/../etc",
+            "ssh://user@host/",
+            "ssh://user@host",
+            "git@host:../etc",
+        ] {
+            assert!(parse_remote_url(url).is_err(), "debía rechazar {url}");
+        }
+        assert!(parse_remote_url("ssh://user@example.com/srv/repo.git").is_ok());
+        assert!(parse_remote_url("user@example.com:srv/repo.git").is_ok());
     }
 
     #[test]

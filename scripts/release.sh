@@ -27,13 +27,19 @@ APP_ID=io.github.gac982.Termust
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
 
+python3 scripts/gen-notice.py > NOTICE.tmp
+if ! cmp -s NOTICE.tmp NOTICE; then
+    rm -f NOTICE.tmp
+    echo "release: NOTICE está desactualizado; ejecutá python3 scripts/gen-notice.py > NOTICE y commiteá antes de lanzar" >&2
+    exit 1
+fi
+rm -f NOTICE.tmp
+
 ./scripts/flatpak-src.sh
 flatpak-builder --user --install --force-clean build-dir flatpak/$APP_ID.yml
 
 python3 scripts/gen-sbom.py > "$DIST/termust-$VERSION.cdx.json.tmp"
 mv "$DIST/termust-$VERSION.cdx.json.tmp" "$DIST/termust-$VERSION.cdx.json"
-python3 scripts/gen-notice.py > NOTICE.tmp
-mv NOTICE.tmp NOTICE
 
 rm -rf "$DIST/repo"
 if [ "$SIGNED" -eq 1 ]; then

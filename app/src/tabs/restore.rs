@@ -43,7 +43,7 @@ pub fn restored_session(
     }
     let model = TabModel::restore(tabs, snapshot.active_tab).map_err(|error| {
         i18n::tr_args(
-            "invalid session: {error:?}",
+            "invalid session: {error}",
             &[("error", &format!("{error:?}"))],
         )
     })?;

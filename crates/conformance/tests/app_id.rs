@@ -25,6 +25,33 @@ fn app_id_is_consistent_everywhere() {
 }
 
 #[test]
+fn legacy_app_id_is_absent() {
+    let root = repo_root();
+    let out = std::process::Command::new("git")
+        .args([
+            "grep",
+            "-n",
+            "io.github.termust.Termost",
+            "--",
+            "app",
+            "crates",
+            "data",
+            "flatpak",
+            ".github",
+            "scripts",
+            ":(exclude)crates/conformance/tests/app_id.rs",
+        ])
+        .current_dir(&root)
+        .output()
+        .expect("git grep");
+    assert!(
+        out.stdout.is_empty(),
+        "quedó el app ID viejo:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
 fn desktop_file_launches_termust() {
     let root = repo_root();
     let desktop =

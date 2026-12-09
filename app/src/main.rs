@@ -1406,13 +1406,10 @@ fn build_ui(app: &Application, no_restore: bool) -> ApplicationWindow {
         }
         {
             let manager = manager.clone();
-            let path = session_path.clone();
+            let saver = saver.clone();
             window.connect_close_request(move |_| {
                 if let Ok(manager) = manager.try_borrow() {
-                    let snapshot = manager.snapshot();
-                    if let Err(e) = termust_store::save_snapshot(&path, &snapshot) {
-                        eprintln!("termust: no se pudo guardar la sesión: {e}");
-                    }
+                    saver.flush(manager.snapshot());
                 }
                 glib::Propagation::Proceed
             });

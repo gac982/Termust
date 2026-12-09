@@ -327,7 +327,7 @@ palette = [
 [[theme]]
 id = "zenburn"
 name = "Zenburn"
-source = "Zenburn (MIT)"
+source = "Zenburn (GPL)"
 variant = "dark"
 fg = "#dcdccc"
 bg = "#3f3f3f"

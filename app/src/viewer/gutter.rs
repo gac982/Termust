@@ -18,7 +18,8 @@ pub(super) fn draw(
     let (first_iter, _) = text_view.line_at_y(visible.y());
     let first = first_iter.line().max(0) as usize;
     let line_count = buffer.line_count().max(1) as usize;
-    let last = (first + 200).min(line_count.saturating_sub(1));
+    let (last_iter, _) = text_view.line_at_y(visible.y() + visible.height().max(1));
+    let last = (last_iter.line().max(first as i32) as usize).min(line_count.saturating_sub(1));
     for line in first..=last {
         let Some(iter) = buffer.iter_at_line(line as i32) else {
             continue;
